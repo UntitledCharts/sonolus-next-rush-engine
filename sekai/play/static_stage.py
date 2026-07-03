@@ -6,7 +6,7 @@ from sonolus.script.record import Record
 from sonolus.script.runtime import is_skip, offset_adjusted_time, time
 
 from sekai.lib import archetype_names
-from sekai.lib.custom_elements import LifeManager, ScoreBarCache, ScoreIndicator
+from sekai.lib.custom_elements import LifeManager, ScoreBarCache, ScoreIndicator, reset_skill_hide
 from sekai.lib.events import reset_fever_bounds
 from sekai.lib.initialization import LastNote
 from sekai.lib.layout import (
@@ -59,6 +59,7 @@ class StaticStage(PlayArchetype):
             self.score_cache.ready = False
         refresh_layout(reset_progress_bounds=skipped)
         reset_fever_bounds()
+        reset_skill_hide()
 
     @callback(order=4)
     def touch(self):
