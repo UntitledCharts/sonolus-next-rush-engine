@@ -108,7 +108,7 @@ class StaticStage(PlayArchetype):
             StaticStageData.dead_effect_quads,
             StaticStageData.ui_layout,
             self.score_cache,
-            LifeManager.life,
+            LifeManager.life / LifeManager.scale,
             LastNote.last_time,
             self.dead_time,
             StaticStageData.layout_stage,
