@@ -84,6 +84,7 @@ class Initialization(StaticStage):
 
     @callback(order=-3)
     def preprocess(self):
+        self.revision = EngineRevision.LATEST
         init_level_config(self.revision)
         init_event_list(self.first_camera_ref)
         init_layout()
