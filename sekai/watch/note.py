@@ -413,6 +413,9 @@ class WatchBaseNote(WatchArchetype):
 
     def update_parallel(self):
         self.draw_hitbox()
+        # Hidden ticks have no sprites, so skip the geometry that would draw nothing.
+        if not has_note_particles(self.kind):
+            return
         if time() < self.visual_start_time:
             return
         if is_head(self.kind) and time() > self.target_time:
