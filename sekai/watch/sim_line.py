@@ -5,7 +5,8 @@ from sonolus.script.runtime import time
 
 from sekai.debug import DISABLE_NOTES
 from sekai.lib import archetype_names
-from sekai.lib.sim_line import draw_sim_line
+from sekai.lib.layout import IDENTITY_STAGE_SCREEN_TRANSFORM, StageScreenTransform
+from sekai.lib.sim_line import draw_sim_line, sim_line_visible
 from sekai.lib.timescale import MIN_START_TIME, TrajectoryCache, group_hide_notes
 from sekai.lib.timescale_consumer import (
     note_visibility_end,
@@ -85,19 +86,33 @@ class WatchSimLine(WatchArchetype):
             return
         prepare_note_trajectories(self.left, self.left_trajectory_first, self.left_trajectory_second, time())
         prepare_note_trajectories(self.right, self.right_trajectory_first, self.right_trajectory_second, time())
+        left_visual_progress = note_visual_progress(
+            self.left, self.left_trajectory_first, self.left_trajectory_second, time()
+        )
+        right_visual_progress = note_visual_progress(
+            self.right, self.right_trajectory_first, self.right_trajectory_second, time()
+        )
+        # Skip the stage transforms for lines that will not be drawn.
+        if not sim_line_visible(left_visual_progress, right_visual_progress):
+            return
+        left_transform = +StageScreenTransform
+        right_transform = +StageScreenTransform
+        # Notes without a stage transform draw with the identity, as in WatchBaseNote.
+        if self.left.has_stage_transform() or self.right.has_stage_transform():
+            left_transform @= self.left.visual_stage_transform().to_screen_transform()
+            right_transform @= self.right.visual_stage_transform().to_screen_transform()
+        else:
+            left_transform @= IDENTITY_STAGE_SCREEN_TRANSFORM
+            right_transform @= IDENTITY_STAGE_SCREEN_TRANSFORM
         draw_sim_line(
             left_lane=left_lane,
-            left_visual_progress=note_visual_progress(
-                self.left, self.left_trajectory_first, self.left_trajectory_second, time()
-            ),
+            left_visual_progress=left_visual_progress,
             left_target_time=self.left.target_time,
             right_lane=right_lane,
-            right_visual_progress=note_visual_progress(
-                self.right, self.right_trajectory_first, self.right_trajectory_second, time()
-            ),
+            right_visual_progress=right_visual_progress,
             right_target_time=self.right.target_time,
-            left_transform=self.left.visual_stage_transform().to_screen_transform(),
-            right_transform=self.right.visual_stage_transform().to_screen_transform(),
+            left_transform=left_transform,
+            right_transform=right_transform,
             left_note_alpha=left_alpha,
             right_note_alpha=right_alpha,
         )
