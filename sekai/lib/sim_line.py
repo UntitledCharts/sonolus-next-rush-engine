@@ -6,6 +6,19 @@ from sekai.lib.options import Options
 from sekai.lib.skin import ActiveSkin
 
 
+def sim_line_visible(left_visual_progress: float, right_visual_progress: float) -> bool:
+    """Return whether a line between notes at these progresses can be drawn, before computing its geometry."""
+    if not Options.sim_line_enabled:
+        return False
+    if left_visual_progress < DynamicLayout.progress_start and right_visual_progress < DynamicLayout.progress_start:
+        return False
+    if left_visual_progress > DynamicLayout.progress_cutoff and right_visual_progress > DynamicLayout.progress_cutoff:
+        return False
+    return not (
+        (left_visual_progress < 1 < right_visual_progress) or (left_visual_progress > 1 > right_visual_progress)
+    )
+
+
 def draw_sim_line(
     left_lane: float,
     left_visual_progress: float,
@@ -18,14 +31,7 @@ def draw_sim_line(
     left_note_alpha: float,
     right_note_alpha: float,
 ):
-    if not Options.sim_line_enabled:
-        return
-
-    if left_visual_progress < DynamicLayout.progress_start and right_visual_progress < DynamicLayout.progress_start:
-        return
-    if left_visual_progress > DynamicLayout.progress_cutoff and right_visual_progress > DynamicLayout.progress_cutoff:
-        return
-    if (left_visual_progress < 1 < right_visual_progress) or (left_visual_progress > 1 > right_visual_progress):
+    if not sim_line_visible(left_visual_progress, right_visual_progress):
         return
 
     adj_left_progress = clamp(left_visual_progress, DynamicLayout.progress_start, DynamicLayout.progress_cutoff)
