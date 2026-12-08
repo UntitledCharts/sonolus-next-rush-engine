@@ -23,6 +23,7 @@ from sekai.lib.connector import (
     ConnectorVisualState,
     DamageConnectorKind,
     SlideConnectorKind,
+    connector_outside_view,
     destroy_looped_particle,
     draw_connector,
     draw_connector_slot_glow_effect,
@@ -216,18 +217,6 @@ class WatchConnector(WatchArchetype):
             tail = self.tail
             segment_head = self.segment_head
             segment_tail = self.segment_tail
-            if self.active_head_ref.index > 0:
-                if is_replay():
-                    visual_state = Streams.connector_visual_states[self.index].get_previous_inclusive(current_time)
-                elif self.render_info.base_kind == ConnectorKind.DAMAGE:
-                    # Autoplay never touches damage connectors.
-                    visual_state = ConnectorVisualState.WAITING
-                elif current_time < self.active_head.target_time:
-                    visual_state = ConnectorVisualState.WAITING
-                else:
-                    visual_state = ConnectorVisualState.ACTIVE
-            else:
-                visual_state = ConnectorVisualState.WAITING
             if group_hide_notes(segment_head.timescale_group):
                 return
             if self.active_tail_ref.index > 0:
@@ -263,6 +252,26 @@ class WatchConnector(WatchArchetype):
                 tail_visual_progress = note_visual_progress(
                     tail, self.tail_trajectory_first, self.tail_trajectory_second, current_time
                 )
+            head_passed = current_time >= head.target_time and not segment_head.segment_through_judge_line
+            head_frac = 0.0
+            if head_passed:
+                head_frac = safe_unlerp_clamped(head.target_time, tail.target_time, current_time)
+                head_visual_progress = 1.0 - lerp(head.visual_y_offset, tail.visual_y_offset, head_frac)
+            elif not frozen:
+                prepare_note_trajectories(head, self.head_trajectory_first, self.head_trajectory_second, current_time)
+                head_visual_progress = note_visual_progress(
+                    head, self.head_trajectory_first, self.head_trajectory_second, current_time
+                )
+            # In a dense section most connectors are outside the visible span. draw_connector skips them on these
+            # same conditions, so they are tested here, before the transforms and masks it would not use.
+            if connector_outside_view(
+                segment_head.segment_presentation,
+                head_visual_progress,
+                tail_visual_progress,
+                current_time if head_passed else head.target_time,
+                tail.target_time,
+            ):
+                return
             head_transform = +StageTransform
             tail_transform = +StageTransform
             tail_transform @= tail.visual_stage_transform()
@@ -278,9 +287,7 @@ class WatchConnector(WatchArchetype):
             if segment_head.beat == segment_tail.beat:
                 head_alpha_frac = get_connector_alpha_frac(head, segment_head, segment_tail)
                 tail_alpha_frac = get_connector_alpha_frac(tail, segment_head, segment_tail)
-            if current_time >= head.target_time and not segment_head.segment_through_judge_line:
-                head_frac = safe_unlerp_clamped(head.target_time, tail.target_time, current_time)
-                head_visual_progress = 1.0 - lerp(head.visual_y_offset, tail.visual_y_offset, head_frac)
+            if head_passed:
                 head_target_time = time()
                 head_note_alpha = lerp(head_note_alpha, tail_note_alpha, head_frac)
                 if head_alpha_frac >= 0:
@@ -307,13 +314,6 @@ class WatchConnector(WatchArchetype):
                     if not shared_stage_transform:
                         head_transform @= blend_stage_transform(head_transform, tail_transform, head_interp_frac)
             else:
-                if not frozen:
-                    prepare_note_trajectories(
-                        head, self.head_trajectory_first, self.head_trajectory_second, current_time
-                    )
-                    head_visual_progress = note_visual_progress(
-                        head, self.head_trajectory_first, self.head_trajectory_second, current_time
-                    )
                 head_lane = head.visual_lane
                 head_size = head.size
                 head_target_time = head.target_time
@@ -352,6 +352,19 @@ class WatchConnector(WatchArchetype):
                 if not use_stage_transform:
                     result @= transform.to_screen_transform()
                 return result
+
+            if self.active_head_ref.index > 0:
+                if is_replay():
+                    visual_state = Streams.connector_visual_states[self.index].get_previous_inclusive(current_time)
+                elif self.render_info.base_kind == ConnectorKind.DAMAGE:
+                    # Autoplay never touches damage connectors.
+                    visual_state = ConnectorVisualState.WAITING
+                elif current_time < self.active_head.target_time:
+                    visual_state = ConnectorVisualState.WAITING
+                else:
+                    visual_state = ConnectorVisualState.ACTIVE
+            else:
+                visual_state = ConnectorVisualState.WAITING
 
             draw_connector(
                 kind=self.kind,

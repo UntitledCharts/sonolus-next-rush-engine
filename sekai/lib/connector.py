@@ -792,6 +792,35 @@ def get_connector_render_info(
     return result
 
 
+def connector_outside_view(
+    presentation: SegmentPresentation,
+    head_visual_progress: float,
+    tail_visual_progress: float,
+    head_target_time: float,
+    tail_target_time: float,
+) -> bool:
+    """Whether draw_connector draws nothing for a connector because it is outside the visible span.
+
+    These are its first checks, which need only the connector's progress and times, so a caller can test them
+    before working out anything else draw_connector would need.
+    """
+    match presentation:
+        case SegmentPresentation.DEFAULT:
+            return (
+                head_visual_progress < DynamicLayout.progress_start
+                and tail_visual_progress < DynamicLayout.progress_start
+            ) or (
+                head_visual_progress > DynamicLayout.progress_cutoff
+                and tail_visual_progress > DynamicLayout.progress_cutoff
+            )
+        case SegmentPresentation.FULL_SCREEN:
+            return head_target_time == tail_target_time or not (
+                min(head_target_time, tail_target_time) <= time() <= max(head_target_time, tail_target_time)
+            )
+        case _:
+            assert_never(presentation)
+
+
 def draw_connector(
     kind: ConnectorKind,
     visual_state: ConnectorVisualState,
