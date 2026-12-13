@@ -4,7 +4,7 @@ from math import floor, sin
 from sonolus.script.array import Array, Dim
 from sonolus.script.containers import VarArray
 from sonolus.script.globals import level_memory
-from sonolus.script.interval import clamp, unlerp, unlerp_clamped
+from sonolus.script.interval import clamp, lerp, unlerp, unlerp_clamped
 from sonolus.script.record import Record
 from sonolus.script.runtime import aspect_ratio, is_replay, is_watch, runtime_ui, screen, time
 from sonolus.script.sprite import Sprite, ZIndex
@@ -23,6 +23,8 @@ from sekai.lib.layout import (
     UIMargin,
     layout_center_ui,
     layout_dead_effect_quads,
+    layout_life_bar,
+    layout_score_bar,
     v3_align_bar_point,
     v3_hud_anchor,
 )
@@ -563,6 +565,15 @@ def draw_damage_flash(draw_time: float):
         ActiveSkin.damage_flash.draw(quad=FixedUiLayout.damage_flash[k], z=LAYER_DAMAGE, a=a * 0.8)
 
 
+def _bar_number_geometry(
+    bar: Quad, x: float, y: float, width: float, height: float, advance: float
+) -> tuple[Vec2, float, float, float]:
+    frame_w = bar.tr.x - bar.tl.x
+    frame_h = bar.tl.y - bar.bl.y
+    center = Vec2(bar.tl.x + x * frame_w, bar.tl.y - y * frame_h)
+    return center, width * frame_w, height * frame_h, (advance - width) * frame_w
+
+
 def draw_life_number(number: int, z: ZIndex, alpha: float = 1.0):
     if Options.hide_ui >= 2:
         return
@@ -582,51 +593,18 @@ def draw_life_number(number: int, z: ZIndex, alpha: float = 1.0):
             temp_n = temp_n // 10
             digit_count += 1
 
-    scale_ratio = min(1, aspect_ratio() / (16 / 9))
-
-    bar_h_unscaled = (
-        0.196 * ui.secondary_metric_config.scale
-        if LevelConfig.ui_version == Version.v3
-        else 0.23 * ui.secondary_metric_config.scale
-    )
-    bar_h_current = bar_h_unscaled * scale_ratio
-    y_shift = (bar_h_unscaled - bar_h_current) / 2
-
-    y_offset = 0
-    margin_offset = 0
-    h = 0
-    w = 0
-    digit_gap = 0
-    match LevelConfig.ui_version:
-        case Version.v3:
-            margin_offset = 0.625
-            y_offset = 0.04314
-            h = 0.06141 * ui.secondary_metric_config.scale * scale_ratio
-            w = h
-            digit_gap = w * -0.3
-        case Version.v1:
-            margin_offset = 0.5
-            y_offset = 0.06314
-            h = 0.08141 * ui.secondary_metric_config.scale * scale_ratio
-            w = h
-            digit_gap = w * -0.4
-
-    bar_base_w = 0.827
-    final_scale = ui.secondary_metric_config.scale * scale_ratio
-    current_bar_w = bar_base_w * final_scale
-
-    bar_center_x = screen().r - UIMargin.life_bar_x * scale_ratio - (current_bar_w / 2)
-    number_center_x = bar_center_x + (margin_offset * final_scale)
-
-    center_y = UIMargin.life_bar_y + (y_offset * final_scale) + y_shift
-
-    screen_center = Vec2(x=number_center_x - (current_bar_w / 2), y=center_y)
-
+    screen_center = +Vec2
+    w = h = digit_gap = 0.0
     if LevelConfig.ui_version == Version.v3:
         unit = hud.hud_unit(aspect_ratio()) * ui.secondary_metric_config.scale
         w = h = 0.48 * 0.63 * unit
         digit_gap = 0.325 * 0.63 * unit - w
         screen_center @= v3_hud_anchor(True) + Vec2(-0.61 - 0.666, -0.602 + 0.3584) * unit
+    else:
+        center, w, h, digit_gap = _bar_number_geometry(
+            layout_life_bar(), 266 / 400, 21 / 93, 33 / 400, 33 / 93, 24 / 400
+        )
+        screen_center @= center
 
     drawing_ui = UILayout(
         core=UICoreConfig(number, digit_count, mode=UIMode.LIFE),
@@ -658,47 +636,8 @@ def draw_score_bar_number(number: int, z: ZIndex, alpha: float = 1.0):
             temp_n = temp_n // 10
             digit_count += 1
 
-    scale_ratio = min(1, aspect_ratio() / (16 / 9))
-
-    bar_h_unscaled = (
-        0.27 * ui.primary_metric_config.scale
-        if LevelConfig.ui_version == Version.v3
-        else 0.32 * ui.primary_metric_config.scale
-    )
-    bar_h_current = bar_h_unscaled * scale_ratio
-    y_shift = (bar_h_unscaled - bar_h_current) / 2
-
-    margin_offset = 0
-    y_offset = 0
-    h = 0
-    w = 0
-    digit_gap = 0
-    match LevelConfig.ui_version:
-        case Version.v3:
-            margin_offset = 1.02
-            y_offset = -0.077
-            h = 0.0913 * ui.primary_metric_config.scale * scale_ratio
-            w = h
-            digit_gap = w * -0.3
-        case Version.v1:
-            margin_offset = 1.025
-            y_offset = -0.07
-            h = 0.14141 * ui.primary_metric_config.scale * scale_ratio
-            w = h
-            digit_gap = w * -0.5
-
-    bar_base_w = 0.27 * 4.6
-    final_scale = ui.primary_metric_config.scale * scale_ratio
-    current_bar_w = bar_base_w * final_scale
-
-    bar_center_x = screen().l + UIMargin.score_bar_x * scale_ratio + (current_bar_w / 2)
-    number_center_x = bar_center_x - (margin_offset * final_scale)
-
-    center_y = UIMargin.score_bar_y + (y_offset * final_scale) + y_shift
-
-    screen_center = Vec2(x=number_center_x + (current_bar_w / 2), y=center_y)
-
-    alignment = UIAlignment.LEFT
+    screen_center = +Vec2
+    w = h = digit_gap = 0.0
     if LevelConfig.ui_version == Version.v3:
         unit = hud.hud_unit(aspect_ratio()) * ui.primary_metric_config.scale
         w = h = 0.48 * 0.94 * unit
@@ -706,6 +645,11 @@ def draw_score_bar_number(number: int, z: ZIndex, alpha: float = 1.0):
         screen_center @= (
             v3_hud_anchor() + Vec2(3.7862 - 0.067200184 - 0.029999971, -0.42 - 0.2470001 - 0.26999998) * unit
         )
+    else:
+        center, w, h, digit_gap = _bar_number_geometry(
+            layout_score_bar(), 88 / 600, 92 / 128, 51 / 600, 51 / 128, 35 / 600
+        )
+        screen_center @= center
 
     drawing_ui = UILayout(
         core=UICoreConfig(number, digit_count, mode=UIMode.SCORE_BAR),
@@ -713,7 +657,7 @@ def draw_score_bar_number(number: int, z: ZIndex, alpha: float = 1.0):
             center_x=screen_center.x,
             center_y=screen_center.y,
         ),
-        layout=UILayoutConfig(width=w, gap=digit_gap, height=h, start_x=screen_center.x, alignment=alignment),
+        layout=UILayoutConfig(width=w, gap=digit_gap, height=h, start_x=screen_center.x, alignment=UIAlignment.LEFT),
     )
     drawing_ui.draw_number(z=z, a=alpha)
 
@@ -741,52 +685,28 @@ def draw_score_bar_raw_number(number: int, z: ZIndex, time: float, alpha: float 
             temp_n = temp_n // 10
             digit_count += 1
 
-    scale_ratio = min(1, aspect_ratio() / (16 / 9))
-
-    bar_h_unscaled = (
-        0.27 * ui.primary_metric_config.scale
-        if LevelConfig.ui_version == Version.v3
-        else 0.32 * ui.primary_metric_config.scale
-    )
-    bar_h_current = bar_h_unscaled * scale_ratio
-    y_shift = (bar_h_unscaled - bar_h_current) / 2
-
-    margin_offset = 0
-    y_offset = 0
-    h = 0
-    w = 0
-    digit_gap = 0
-    match LevelConfig.ui_version:
-        case Version.v3:
-            margin_offset = 0.56 + (0.492 - 0.56) * clamp(time / 0.2, 0, 1)
-            y_offset = -0.10
-            h = 0.06 * ui.primary_metric_config.scale * scale_ratio
-            w = h
-            digit_gap = w * -0.3
-        case Version.v1:
-            margin_offset = 0.51 + (0.442 - 0.51) * clamp(time / 0.2, 0, 1)
-            y_offset = -0.085
-            h = 0.09 * ui.primary_metric_config.scale * scale_ratio
-            w = h
-            digit_gap = w * -0.5
-
-    bar_base_w = 0.27 * 4.6
-    final_scale = ui.primary_metric_config.scale * scale_ratio
-    current_bar_w = bar_base_w * final_scale
-
-    bar_center_x = screen().l + UIMargin.score_bar_x * scale_ratio + (current_bar_w / 2)
-    number_center_x = bar_center_x - (margin_offset * final_scale)
-
-    center_y = UIMargin.score_bar_y + (y_offset * final_scale) + y_shift
-
-    screen_center = Vec2(x=number_center_x + (current_bar_w / 2), y=center_y)
-
+    screen_center = +Vec2
+    w = h = digit_gap = 0.0
+    progress = clamp(time / 0.2, 0, 1)
     if LevelConfig.ui_version == Version.v3:
-        screen_center @= v3_align_bar_point(screen_center, False)
+        scale_ratio = min(1, aspect_ratio() / (16 / 9))
+        scale = ui.primary_metric_config.scale
+        final_scale = scale * scale_ratio
+        base_h = 0.27 * scale
+        y_shift = (base_h - base_h * scale_ratio) / 2
+        margin_offset = lerp(0.56, 0.492, progress)
+        bar_w = 0.27 * 4.6 * final_scale
+        center_x = screen().l + UIMargin.score_bar_x * scale_ratio + bar_w - margin_offset * final_scale
+        center_y = UIMargin.score_bar_y - 0.10 * final_scale + y_shift
+        screen_center @= v3_align_bar_point(Vec2(center_x, center_y), False)
         factor = hud.SCORE_HEIGHT / (hud.REFERENCE_HALF_HEIGHT * 0.27)
-        w *= factor
-        h *= factor
-        digit_gap *= factor
+        w = h = 0.06 * final_scale * factor
+        digit_gap = w * -0.3
+    else:
+        center, w, h, digit_gap = _bar_number_geometry(
+            layout_score_bar(), lerp(376, 396, progress) / 600, 98 / 128, 35 / 600, 35 / 128, 24 / 600
+        )
+        screen_center @= center
 
     drawing_ui = UILayout(
         core=UICoreConfig(number, digit_count, mode=UIMode.SCORE_ADD),
@@ -796,8 +716,7 @@ def draw_score_bar_raw_number(number: int, z: ZIndex, time: float, alpha: float 
         ),
         layout=UILayoutConfig(width=w, gap=digit_gap, height=h, start_x=screen_center.x, alignment=UIAlignment.LEFT),
     )
-    a = clamp(time / 0.2, 0, 1) * alpha
-    drawing_ui.draw_number(z=z, a=a)
+    drawing_ui.draw_number(z=z, a=progress * alpha)
 
 
 class UIMode(IntEnum):

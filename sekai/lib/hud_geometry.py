@@ -57,3 +57,18 @@ SCORE_GAUGE_DRAW_LEFT = 108.1
 SCORE_GAUGE_DRAW_TOP = 48.65
 SCORE_GAUGE_DRAW_WIDTH = SCORE_GAUGE_TEXTURE_WIDTH * 0.854
 SCORE_GAUGE_DRAW_HEIGHT = 25 * 0.9275
+
+V1_SCORE_GAUGE_REGION = (126 / 800, 58 / 170, 756 / 800, 88 / 170)
+V1_SCORE_MASK_INK = (18 / 600, 599 / 600)
+V1_LIFE_GAUGE_REGION = (79 / 400, 38 / 93, 272 / 400, 48 / 93)
+V1_LIFE_CAP_FRACTION = 19 / (215 + 19)
+V1_LIFE_MENU_REGION = (284 / 400, 0.0, 377 / 400, 1.0)
+
+
+def score_mask_span(
+    left: float, right: float, progress: float, ink_left: float, ink_right: float
+) -> tuple[float, float]:
+    """Position the opaque part of the mask over the unfilled part of the track."""
+    fill_end = left + (right - left) * progress
+    width = (right - fill_end) / (ink_right - ink_left)
+    return fill_end - width * ink_left, width

@@ -1959,9 +1959,9 @@ def draw_life_bar(
             bar_layout, z=get_z_alt(LAYER_JUDGMENT, 3).tuple, a=alpha
         )
     ActiveSkin.life.bar.get_sprite(LifeBarType.BACKGROUND, life).draw(bar_layout, z=LAYER_JUDGMENT, a=alpha)
-    gauge_layout = layout_life_gauge(life)
-    ActiveSkin.life.gauge.get_sprite(life).draw(gauge_layout, get_z_alt(LAYER_JUDGMENT, 1).tuple, alpha)
     if life > 0:
+        gauge_layout = layout_life_gauge(life)
+        ActiveSkin.life.gauge.get_sprite(life).draw(gauge_layout, get_z_alt(LAYER_JUDGMENT, 1).tuple, alpha)
         edge_layout = layout_life_gauge(life, True)
         ActiveSkin.life.gauge.get_sprite(life, True).draw(edge_layout, get_z_alt(LAYER_JUDGMENT, 2).tuple, alpha)
 
@@ -1993,7 +1993,7 @@ def draw_score_bar(
         gauge = get_gauge_progress(score)
         ActiveSkin.score.gauge.normal.draw(ui_layout.score_gauge, z=get_z_alt(LAYER_JUDGMENT).tuple, a=alpha)
 
-        if gauge < 1 or LevelConfig.ui_version == Version.v1:
+        if gauge < 1:
             gauge_mask_layout = layout_score_gauge(gauge, ScoreGaugeType.MASK)
             ActiveSkin.score.gauge.mask.draw(gauge_mask_layout, z=get_z_alt(LAYER_JUDGMENT, 1).tuple, a=alpha)
     else:

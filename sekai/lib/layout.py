@@ -1727,6 +1727,16 @@ def v3_align_bar_point(point: Vec2, right: bool = False) -> Vec2:
     )
 
 
+def layout_bar_region(bar: Quad, left: float, top: float, right: float, bottom: float) -> Quad:
+    """Place a subregion using the frame sprite's normalized coordinates."""
+    return Rect(
+        l=lerp(bar.tl.x, bar.tr.x, left),
+        r=lerp(bar.tl.x, bar.tr.x, right),
+        t=lerp(bar.tl.y, bar.bl.y, top),
+        b=lerp(bar.tl.y, bar.bl.y, bottom),
+    ).as_quad()
+
+
 def init_ui_margin():
     has_side_notch = (screen().l != safe_area().l) or (screen().r != safe_area().r)
 
@@ -1758,39 +1768,20 @@ def layout_life_bar() -> Quad:
 
 
 def _layout_life_bar_legacy() -> Quad:
-    ui = runtime_ui()
-
-    scale_ratio = min(1, aspect_ratio() / (16 / 9))
-
-    h = 0
-    w = 0
-    base_h_unscaled = 0
-    match LevelConfig.ui_version:
-        case Version.v3:
-            base_h_unscaled = 0.196 * ui.secondary_metric_config.scale
-            h = base_h_unscaled * scale_ratio
-            w = h * 4.22
-        case Version.v1:
-            base_h_unscaled = 0.23 * ui.secondary_metric_config.scale
-            h = base_h_unscaled * scale_ratio
-            w = h * 4.22
-
-    y_shift = (base_h_unscaled - h) / 2
-
-    screen_center = Vec2(x=screen().r - UIMargin.life_bar_x * scale_ratio - (w / 2), y=UIMargin.life_bar_y + y_shift)
-    return Quad(
-        bl=Vec2(screen_center.x - w / 2, screen_center.y - h / 2),
-        br=Vec2(screen_center.x + w / 2, screen_center.y - h / 2),
-        tl=Vec2(screen_center.x - w / 2, screen_center.y + h / 2),
-        tr=Vec2(screen_center.x + w / 2, screen_center.y + h / 2),
-    )
+    scale_ratio = min(1, aspect_ratio() / TARGET_ASPECT_RATIO)
+    base_h = 0.23 * runtime_ui().secondary_metric_config.scale
+    h = base_h * scale_ratio
+    w = h * 4.22
+    right = screen().r - UIMargin.life_bar_x * scale_ratio
+    top = UIMargin.life_bar_y + base_h / 2
+    return Rect(l=right - w, r=right, t=top, b=top - h).as_quad()
 
 
 def layout_life_gauge(life, edge=False) -> Quad:
     ui = runtime_ui()
     result = +Quad
+    progress = clamp(life / 1000, 0, 1)
     if LevelConfig.ui_version == Version.v3:
-        progress = clamp(life / 1000, 0, 1)
         body = 2.45 * (250 / 261)
         cap = 2.45 * (11 / 261)
         start = -0.61 - 1.7946 - 2.45 / 2
@@ -1799,74 +1790,13 @@ def layout_life_gauge(life, edge=False) -> Quad:
             x, -0.602 + 0.082, cap if edge else body * progress, 0.144, ui.secondary_metric_config.scale, True
         )
     else:
-        result @= _layout_life_gauge_legacy(life, edge)
+        left, top, right, bottom = hud.V1_LIFE_GAUGE_REGION
+        cap = (right - left) * hud.V1_LIFE_CAP_FRACTION
+        fill_end = lerp(left, right - cap, progress)
+        result @= layout_bar_region(
+            layout_life_bar(), fill_end if edge else left, top, fill_end + cap if edge else fill_end, bottom
+        )
     return result
-
-
-def _layout_life_gauge_legacy(life, edge=False) -> Quad:
-    ui = runtime_ui()
-
-    scale_ratio = min(1, aspect_ratio() / (16 / 9))
-
-    bar_h_unscaled = (
-        0.196 * ui.secondary_metric_config.scale
-        if LevelConfig.ui_version == Version.v3
-        else 0.23 * ui.secondary_metric_config.scale
-    )
-    bar_h_current = bar_h_unscaled * scale_ratio
-    y_shift = (bar_h_unscaled - bar_h_current) / 2
-
-    y_offset = 0
-    margin_offset = 0
-    h = 0
-    w = 0
-    match LevelConfig.ui_version:
-        case Version.v3:
-            margin_offset = 0.118
-            y_offset = -0.007
-            h = 0.033 * ui.secondary_metric_config.scale * scale_ratio
-            w = h * 15.2
-        case Version.v1:
-            margin_offset = 0.02
-            y_offset = 0.01
-            h = 0.023 * ui.secondary_metric_config.scale * scale_ratio
-            w = h * 23
-
-    bar_base_w = 0.827
-    final_scale = ui.secondary_metric_config.scale * scale_ratio
-    current_bar_w = bar_base_w * final_scale
-
-    bar_center_x = screen().r - UIMargin.life_bar_x * scale_ratio - (current_bar_w / 2)
-    number_center_x = bar_center_x + (margin_offset * final_scale)
-
-    center_y = UIMargin.life_bar_y + (y_offset * final_scale) + y_shift
-
-    screen_center = Vec2(x=number_center_x - (current_bar_w / 2), y=center_y)
-
-    life = clamp((life / 1000), 0, 1)
-
-    if LevelConfig.ui_version == Version.v3:
-        body_full = w * (289 / 302)
-        cap_w = w * (13 / 302)
-    else:
-        body_full = w * (258 / 281)
-        cap_w = w * (23 / 281)
-
-    body_right = screen_center.x + body_full * life
-    if not edge:
-        return Quad(
-            bl=Vec2(screen_center.x, screen_center.y - h / 2),
-            br=Vec2(body_right, screen_center.y - h / 2),
-            tl=Vec2(screen_center.x, screen_center.y + h / 2),
-            tr=Vec2(body_right, screen_center.y + h / 2),
-        )
-    else:
-        return Quad(
-            bl=Vec2(body_right, screen_center.y - h / 2),
-            br=Vec2(body_right + cap_w, screen_center.y - h / 2),
-            tl=Vec2(body_right, screen_center.y + h / 2),
-            tr=Vec2(body_right + cap_w, screen_center.y + h / 2),
-        )
 
 
 def layout_score_bar() -> Quad:
@@ -1882,32 +1812,13 @@ def layout_score_bar() -> Quad:
 
 
 def _layout_score_bar_legacy() -> Quad:
-    ui = runtime_ui()
-
-    scale_ratio = min(1, aspect_ratio() / (16 / 9))
-
-    base_h_unscaled = 0
-    h = 0
-    w = 0
-    match LevelConfig.ui_version:
-        case Version.v3:
-            base_h_unscaled = 0.27 * ui.primary_metric_config.scale
-            h = base_h_unscaled * scale_ratio
-            w = h * 4.6
-        case Version.v1:
-            base_h_unscaled = 0.32 * ui.primary_metric_config.scale
-            h = base_h_unscaled * scale_ratio
-            w = h * 4.6
-
-    y_shift = (base_h_unscaled - h) / 2
-
-    screen_center = Vec2(x=screen().l + UIMargin.score_bar_x * scale_ratio + (w / 2), y=UIMargin.score_bar_y + y_shift)
-    return Quad(
-        bl=Vec2(screen_center.x - w / 2, screen_center.y - h / 2),
-        br=Vec2(screen_center.x + w / 2, screen_center.y - h / 2),
-        tl=Vec2(screen_center.x - w / 2, screen_center.y + h / 2),
-        tr=Vec2(screen_center.x + w / 2, screen_center.y + h / 2),
-    )
+    scale_ratio = min(1, aspect_ratio() / TARGET_ASPECT_RATIO)
+    base_h = 0.32 * runtime_ui().primary_metric_config.scale
+    h = base_h * scale_ratio
+    w = h * 4.6
+    left = screen().l + UIMargin.score_bar_x * scale_ratio
+    top = UIMargin.score_bar_y + base_h / 2
+    return Rect(l=left, r=left + w, t=top, b=top - h).as_quad()
 
 
 class ScoreGaugeType(IntEnum):
@@ -1918,83 +1829,29 @@ class ScoreGaugeType(IntEnum):
 def layout_score_gauge(gauge=0.0, score_type: ScoreGaugeType = ScoreGaugeType.NORMAL) -> Quad:
     ui = runtime_ui()
     result = +Quad
+    progress = clamp(gauge, 0, 1)
     if LevelConfig.ui_version == Version.v3:
-        progress = clamp(gauge, 0, 1) if score_type == ScoreGaugeType.MASK else 0.0
         left = hud.SCORE_GAUGE_DRAW_LEFT
         width = hud.SCORE_GAUGE_DRAW_WIDTH
         if score_type == ScoreGaugeType.MASK:
-            ink_width = (hud.SCORE_GAUGE_RIGHT - hud.SCORE_GAUGE_LEFT) * (1 - progress)
-            left = hud.SCORE_GAUGE_LEFT + (hud.SCORE_GAUGE_RIGHT - hud.SCORE_GAUGE_LEFT) * progress
-            width = ink_width * hud.SCORE_GAUGE_TEXTURE_WIDTH / (hud.SCORE_MASK_INK_RIGHT - hud.SCORE_MASK_INK_LEFT)
-            left -= width * hud.SCORE_MASK_INK_LEFT / hud.SCORE_GAUGE_TEXTURE_WIDTH
+            left, width = hud.score_mask_span(
+                hud.SCORE_GAUGE_LEFT,
+                hud.SCORE_GAUGE_RIGHT,
+                progress,
+                hud.SCORE_MASK_INK_LEFT / hud.SCORE_GAUGE_TEXTURE_WIDTH,
+                hud.SCORE_MASK_INK_RIGHT / hud.SCORE_GAUGE_TEXTURE_WIDTH,
+            )
         x = hud.SCORE_X + (left + width / 2 - 300) / hud.SKIN_PIXELS_PER_UNIT
         y = hud.SCORE_Y + (64 - hud.SCORE_GAUGE_DRAW_TOP - hud.SCORE_GAUGE_DRAW_HEIGHT / 2) / hud.SKIN_PIXELS_PER_UNIT
         height = hud.SCORE_GAUGE_DRAW_HEIGHT / hud.SKIN_PIXELS_PER_UNIT
         result @= v3_hud_rect(x, y, max(width / hud.SKIN_PIXELS_PER_UNIT, 1e-3), height, ui.primary_metric_config.scale)
     else:
-        result @= _layout_score_gauge_legacy(gauge, score_type)
+        left, top, right, bottom = hud.V1_SCORE_GAUGE_REGION
+        if score_type == ScoreGaugeType.MASK:
+            left, width = hud.score_mask_span(left, right, progress, *hud.V1_SCORE_MASK_INK)
+            right = left + width
+        result @= layout_bar_region(layout_score_bar(), left, top, right, bottom)
     return result
-
-
-def _layout_score_gauge_legacy(gauge=0.0, score_type: ScoreGaugeType = ScoreGaugeType.NORMAL) -> Quad:
-    ui = runtime_ui()
-
-    scale_ratio = min(1, aspect_ratio() / (16 / 9))
-
-    bar_h_unscaled = (
-        0.27 * ui.primary_metric_config.scale
-        if LevelConfig.ui_version == Version.v3
-        else 0.32 * ui.primary_metric_config.scale
-    )
-    bar_h_current = bar_h_unscaled * scale_ratio
-    y_shift = (bar_h_unscaled - bar_h_current) / 2
-
-    # c = 0-0.45 b = 0.45-0.6 a= 0.6-0.75 s=0.75-0.9
-
-    margin_offset = 0
-    y_offset = 0
-    h = 0
-    w = 0
-    match LevelConfig.ui_version:
-        case Version.v3:
-            margin_offset = 0.04
-            y_offset = 0.008
-            h = max(
-                (0.049 * ui.primary_metric_config.scale * scale_ratio),
-                1e-3,
-            )
-            w = max(
-                (h * 20 * ((1 - gauge) if score_type == ScoreGaugeType.MASK else 1)),
-                1e-3,
-            )
-        case Version.v1:
-            margin_offset = -0.155
-            y_offset = 0.021
-            h = max(
-                (0.062 * ui.primary_metric_config.scale * scale_ratio),
-                1e-3,
-            )
-            w = max(
-                (h * 18.8 * ((1 - gauge) if score_type == ScoreGaugeType.MASK else 1)),
-                1e-3,
-            )
-
-    bar_base_w = 0.27 * 4.6
-    final_scale = ui.primary_metric_config.scale * scale_ratio
-    current_bar_w = bar_base_w * final_scale
-    bar_center_x = screen().l + UIMargin.score_bar_x * scale_ratio + (current_bar_w / 2)
-    number_center_x = bar_center_x - (margin_offset * final_scale)
-
-    center_y = UIMargin.score_bar_y + (y_offset * final_scale) + y_shift
-
-    screen_center = Vec2(x=number_center_x + (current_bar_w / 2), y=center_y)
-
-    return Quad(
-        bl=Vec2(screen_center.x - w, screen_center.y - h / 2),
-        br=Vec2(screen_center.x, screen_center.y - h / 2),
-        tl=Vec2(screen_center.x - w, screen_center.y + h / 2),
-        tr=Vec2(screen_center.x, screen_center.y + h / 2),
-    )
 
 
 def layout_score_rank() -> Quad:
@@ -2619,8 +2476,7 @@ def layout_skill_bar(
 ) -> Quad:
     layout = +Quad
     if LevelConfig.ui_version == Version.v1:
-        h, w = transform_fixed_size(h, w)
-        layout @= transform_quad(
+        layout @= transform_fixed_quad(
             Quad(
                 bl=Vec2(center.x - w, center.y + h),
                 br=Vec2(center.x + w, center.y + h),

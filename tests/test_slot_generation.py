@@ -1,15 +1,18 @@
 import random
 import unittest
+from math import isclose
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from sonolus.script.debug import simulation_context
 from sonolus.script.sprite import Sprite
+from sonolus.script.vec import Vec2
 
+from sekai.lib import connector, layout, skin
 from sekai.lib import note as notes
-from sekai.lib import skin
 from sekai.lib import slot_effect as slots
 from sekai.lib.layout import FlickDirection, NoteStageParams
+from sekai.lib.options import Version
 
 
 class HiddenNoteEffectTests(unittest.TestCase):
@@ -26,6 +29,39 @@ class HiddenNoteEffectTests(unittest.TestCase):
                     notes.handle_note_particles(
                         kind, notes.NoteEffectKind.NONE, 0, 2, FlickDirection.UP_OMNI, notes.Judgment.PERFECT
                     )
+
+
+class ConnectorGlowTests(unittest.TestCase):
+    def test_v1_hold_glow_uses_animation_speed_for_height_and_alpha(self):
+        options = SimpleNamespace(slot_effect_enabled=True, effect_animation_speed=1)
+        quad = layout.Rect(l=-0.2, r=0.2, t=0.2, b=-0.3).as_quad()
+        skin = SimpleNamespace(active_slide_connector=SimpleNamespace(slot_glow=Sprite(100)))
+        particles = SimpleNamespace(lightweight=SimpleNamespace(is_available=False))
+        with (
+            simulation_context(),
+            patch.object(connector, "Options", options),
+            patch.object(connector, "LevelConfig", SimpleNamespace(ui_version=Version.v1)),
+            patch.object(connector, "ActiveSkin", skin),
+            patch.object(connector, "ActiveParticles", particles),
+            patch.object(connector, "time", return_value=0.1),
+            patch.object(connector, "approach", return_value=1),
+            patch.object(connector, "transformed_vec_at", return_value=Vec2(0, 0)),
+            patch.object(connector, "layout_slot_glow_effect", return_value=quad) as glow_layout,
+            patch.object(connector, "quad_touches_screen", return_value=True),
+            patch.object(Sprite, "draw") as draw,
+        ):
+            for speed in (1, 2, 3):
+                options.effect_animation_speed = speed
+                connector.draw_connector_slot_glow_effect(
+                    connector.ConnectorKind.ACTIVE_NORMAL,
+                    0,
+                    0,
+                    1,
+                    transform=layout.IDENTITY_STAGE_SCREEN_TRANSFORM,
+                )
+                assert isclose(draw.call_args.kwargs["a"], min(0.1 * speed, 0.25))
+            height_at_one, height_at_two, _ = [call.args[2] for call in glow_layout.call_args_list]
+            assert height_at_two > height_at_one
 
 
 class SlotGenerationIndexTests(unittest.TestCase):

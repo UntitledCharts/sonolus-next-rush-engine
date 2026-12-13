@@ -51,7 +51,12 @@ class SkillUiLayoutTests(unittest.TestCase):
         stack.enter_context(patch.object(events, "ActiveSkin", skin))
         stack.enter_context(
             patch.object(
-                layout, "runtime_ui", return_value=SimpleNamespace(primary_metric_config=SimpleNamespace(scale=1))
+                layout,
+                "runtime_ui",
+                return_value=SimpleNamespace(
+                    primary_metric_config=SimpleNamespace(scale=1),
+                    secondary_metric_config=SimpleNamespace(scale=1),
+                ),
             )
         )
         stack.enter_context(patch.object(Sprite, "is_available", property(lambda sprite: True)))
@@ -107,6 +112,50 @@ class SkillUiLayoutTests(unittest.TestCase):
                     assert isclose((quad.bl.y + quad.tr.y) / 2, anchor_y - 3.22 * unit)
                     assert isclose(quad.br.x - quad.bl.x, 4.08 * unit)
                     assert isclose(quad.tl.y - quad.bl.y, 1.36 * unit)
+
+    def test_v1_skill_notification_does_not_follow_the_stage_camera(self):
+        self.config.ui_version = Version.v1
+        for aspect in (4 / 3, 16 / 9, 21 / 9):
+            with self.subTest(aspect=aspect):
+                self.configure(aspect, 0.1, 0.1)
+                self.draw_skill(2, SkillMode.SCORE)
+                expected = self.draws.copy()
+                camera = SimpleNamespace(
+                    w_scale=0.35, h_scale=-2, t=1.3, x_translate=-0.3, rotate_cos=0.8, rotate_sin=0.6
+                )
+                with patch.object(layout, "DynamicLayout", camera):
+                    self.draw_skill(2, SkillMode.SCORE)
+                assert self.draws == expected
+                assert [sprite_id for sprite_id, _, _ in self.draws[2:]] == [
+                    300 + events.SKILL_GLYPH_L,
+                    300 + events.SKILL_GLYPH_V,
+                    300 + events.SKILL_GLYPH_DOT,
+                    305,
+                ]
+
+    def test_v1_gauges_register_to_their_frame_at_all_scales(self):
+        self.config.ui_version = Version.v1
+        for aspect, scale in ((4 / 3, 0.75), (16 / 9, 1), (21 / 9, 1.25)):
+            with self.subTest(aspect=aspect, scale=scale):
+                self.configure(aspect, 0.1, 0.1)
+                runtime = layout.runtime_ui()
+                runtime.primary_metric_config.scale = scale
+                runtime.secondary_metric_config.scale = scale
+                score = layout.layout_score_bar()
+                gauge = layout.layout_score_gauge()
+                mask = layout.layout_score_gauge(0.5, layout.ScoreGaugeType.MASK)
+                assert isclose((gauge.tl.x - score.tl.x) / (score.tr.x - score.tl.x), 126 / 800)
+                assert isclose((score.tl.y - gauge.tl.y) / (score.tl.y - score.bl.y), 58 / 170)
+                mask_width = mask.tr.x - mask.tl.x
+                assert isclose(mask.tl.x + mask_width * 18 / 600, (gauge.tl.x + gauge.tr.x) / 2)
+                assert isclose(mask.tl.x + mask_width * 599 / 600, gauge.tr.x)
+
+                life = layout.layout_life_bar()
+                body = layout.layout_life_gauge(1000)
+                cap = layout.layout_life_gauge(1000, edge=True)
+                assert isclose((body.tl.x - life.tl.x) / (life.tr.x - life.tl.x), 79 / 400)
+                assert isclose(body.tr.x, cap.tl.x)
+                assert isclose((cap.tr.x - life.tl.x) / (life.tr.x - life.tl.x), 272 / 400)
 
 
 if __name__ == "__main__":

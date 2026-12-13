@@ -12,7 +12,7 @@ from sonolus.script.ui import (
 from sonolus.script.vec import Vec2
 
 from sekai.lib import hud_geometry as hud
-from sekai.lib.layout import Layout, UIMargin, v3_hud_anchor
+from sekai.lib.layout import Layout, UIMargin, layout_bar_region, layout_life_bar, v3_hud_anchor
 from sekai.lib.level_config import LevelConfig
 from sekai.lib.options import Options, Version
 from sekai.lib.skin import ActiveSkin
@@ -104,13 +104,21 @@ def init_ui():
         horizontal_align=HorizontalAlign.CENTER,
         background=True,
     )
-    if LevelConfig.ui_version == Version.v3 and not custom_life_bar:
-        unit = hud.hud_unit(aspect_ratio()) * ui.secondary_metric_config.scale
-        menu_center = v3_hud_anchor(True) + Vec2(hud.MENU_X, hud.MENU_Y) * unit
+    if not custom_life_bar:
+        menu_center = +Vec2
+        menu_size = +Vec2
+        if LevelConfig.ui_version == Version.v3:
+            unit = hud.hud_unit(aspect_ratio()) * ui.secondary_metric_config.scale
+            menu_center @= v3_hud_anchor(True) + Vec2(hud.MENU_X, hud.MENU_Y) * unit
+            menu_size @= Vec2(hud.MENU_SIZE, hud.MENU_SIZE) * unit
+        else:
+            button = layout_bar_region(layout_life_bar(), *hud.V1_LIFE_MENU_REGION)
+            menu_center @= (button.bl + button.tr) / 2
+            menu_size @= Vec2(button.tr.x - button.tl.x, button.tl.y - button.bl.y)
         ui.menu.update(
             anchor=menu_center,
             pivot=Vec2(0.5, 0.5),
-            dimensions=Vec2(hud.MENU_SIZE, hud.MENU_SIZE) * unit * ui.menu_config.scale,
+            dimensions=menu_size * ui.menu_config.scale,
             alpha=0,
             horizontal_align=HorizontalAlign.CENTER,
             background=False,
