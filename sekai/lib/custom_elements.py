@@ -565,15 +565,6 @@ def draw_damage_flash(draw_time: float):
         ActiveSkin.damage_flash.draw(quad=FixedUiLayout.damage_flash[k], z=LAYER_DAMAGE, a=a * 0.8)
 
 
-def _bar_number_geometry(
-    bar: Quad, x: float, y: float, width: float, height: float, advance: float
-) -> tuple[Vec2, float, float, float]:
-    frame_w = bar.tr.x - bar.tl.x
-    frame_h = bar.tl.y - bar.bl.y
-    center = Vec2(bar.tl.x + x * frame_w, bar.tl.y - y * frame_h)
-    return center, width * frame_w, height * frame_h, (advance - width) * frame_w
-
-
 def draw_life_number(number: int, z: ZIndex, alpha: float = 1.0):
     if Options.hide_ui >= 2:
         return
@@ -594,17 +585,17 @@ def draw_life_number(number: int, z: ZIndex, alpha: float = 1.0):
             digit_count += 1
 
     screen_center = +Vec2
-    w = h = digit_gap = 0.0
+    w = h = advance = 0.0
     if LevelConfig.ui_version == Version.v3:
         unit = hud.hud_unit(aspect_ratio()) * ui.secondary_metric_config.scale
         w = h = 0.48 * 0.63 * unit
-        digit_gap = 0.325 * 0.63 * unit - w
+        advance = 0.325 * 0.63 * unit
         screen_center @= v3_hud_anchor(True) + Vec2(-0.61 - 0.666, -0.602 + 0.3584) * unit
     else:
-        center, w, h, digit_gap = _bar_number_geometry(
-            layout_life_bar(), 266 / 400, 21 / 93, 33 / 400, 33 / 93, 24 / 400
-        )
-        screen_center @= center
+        unit = hud.hud_pixel_unit(aspect_ratio()) * ui.secondary_metric_config.scale
+        screen_center @= layout_life_bar().tr + Vec2(*hud.V1_LIFE_NUMBER_ANCHOR) * unit
+        w, h = 33 * unit, 40 * unit
+        advance = hud.V1_LIFE_DIGIT_ADVANCE * unit
 
     drawing_ui = UILayout(
         core=UICoreConfig(number, digit_count, mode=UIMode.LIFE),
@@ -612,7 +603,7 @@ def draw_life_number(number: int, z: ZIndex, alpha: float = 1.0):
             center_x=screen_center.x,
             center_y=screen_center.y,
         ),
-        layout=UILayoutConfig(width=w, gap=digit_gap, height=h, start_x=screen_center.x, alignment=UIAlignment.RIGHT),
+        layout=UILayoutConfig(width=w, advance=advance, height=h),
     )
     drawing_ui.draw_number(z=z, a=alpha)
 
@@ -637,19 +628,19 @@ def draw_score_bar_number(number: int, z: ZIndex, alpha: float = 1.0):
             digit_count += 1
 
     screen_center = +Vec2
-    w = h = digit_gap = 0.0
+    w = h = advance = 0.0
     if LevelConfig.ui_version == Version.v3:
         unit = hud.hud_unit(aspect_ratio()) * ui.primary_metric_config.scale
         w = h = 0.48 * 0.94 * unit
-        digit_gap = 0.305 * unit - w
+        advance = 0.305 * unit
         screen_center @= (
             v3_hud_anchor() + Vec2(3.7862 - 0.067200184 - 0.029999971, -0.42 - 0.2470001 - 0.26999998) * unit
         )
     else:
-        center, w, h, digit_gap = _bar_number_geometry(
-            layout_score_bar(), 88 / 600, 92 / 128, 51 / 600, 51 / 128, 35 / 600
-        )
-        screen_center @= center
+        unit = hud.hud_pixel_unit(aspect_ratio()) * ui.primary_metric_config.scale
+        screen_center @= layout_score_bar().tl + Vec2(*hud.V1_SCORE_NUMBER_ANCHOR) * unit
+        w, h = 50 * unit, 56 * unit
+        advance = hud.V1_SCORE_DIGIT_ADVANCE * unit
 
     drawing_ui = UILayout(
         core=UICoreConfig(number, digit_count, mode=UIMode.SCORE_BAR),
@@ -657,7 +648,7 @@ def draw_score_bar_number(number: int, z: ZIndex, alpha: float = 1.0):
             center_x=screen_center.x,
             center_y=screen_center.y,
         ),
-        layout=UILayoutConfig(width=w, gap=digit_gap, height=h, start_x=screen_center.x, alignment=UIAlignment.LEFT),
+        layout=UILayoutConfig(width=w, advance=advance, height=h),
     )
     drawing_ui.draw_number(z=z, a=alpha)
 
@@ -686,7 +677,7 @@ def draw_score_bar_raw_number(number: int, z: ZIndex, time: float, alpha: float 
             digit_count += 1
 
     screen_center = +Vec2
-    w = h = digit_gap = 0.0
+    w = h = advance = 0.0
     progress = clamp(time / 0.2, 0, 1)
     if LevelConfig.ui_version == Version.v3:
         scale_ratio = min(1, aspect_ratio() / (16 / 9))
@@ -701,12 +692,13 @@ def draw_score_bar_raw_number(number: int, z: ZIndex, time: float, alpha: float 
         screen_center @= v3_align_bar_point(Vec2(center_x, center_y), False)
         factor = hud.SCORE_HEIGHT / (hud.REFERENCE_HALF_HEIGHT * 0.27)
         w = h = 0.06 * final_scale * factor
-        digit_gap = w * -0.3
+        advance = w + w * -0.3
     else:
-        center, w, h, digit_gap = _bar_number_geometry(
-            layout_score_bar(), lerp(376, 396, progress) / 600, 98 / 128, 35 / 600, 35 / 128, 24 / 600
-        )
-        screen_center @= center
+        unit = hud.hud_pixel_unit(aspect_ratio()) * ui.primary_metric_config.scale
+        offset = Vec2(*hud.V1_SCORE_NUMBER_ANCHOR) + Vec2(*hud.V1_SCORE_ADD_OFFSET)
+        screen_center @= layout_score_bar().tl + offset * unit
+        w, h = 33 * unit, 35 * unit
+        advance = hud.V1_SCORE_ADD_DIGIT_ADVANCE * unit
 
     drawing_ui = UILayout(
         core=UICoreConfig(number, digit_count, mode=UIMode.SCORE_ADD),
@@ -714,7 +706,7 @@ def draw_score_bar_raw_number(number: int, z: ZIndex, time: float, alpha: float 
             center_x=screen_center.x,
             center_y=screen_center.y,
         ),
-        layout=UILayoutConfig(width=w, gap=digit_gap, height=h, start_x=screen_center.x, alignment=UIAlignment.LEFT),
+        layout=UILayoutConfig(width=w, advance=advance, height=h),
     )
     drawing_ui.draw_number(z=z, a=progress * alpha)
 
@@ -725,12 +717,6 @@ class UIMode(IntEnum):
     SCORE_ADD = 2
 
 
-class UIAlignment(IntEnum):
-    LEFT = 0
-    RIGHT = 1
-    CENTER = 2
-
-
 class UICoreConfig(Record):
     number: int
     digit_count: int
@@ -739,10 +725,8 @@ class UICoreConfig(Record):
 
 class UILayoutConfig(Record):
     width: float
-    gap: float
+    advance: float
     height: float
-    start_x: float
-    alignment: int
 
 
 class UILayout(Record):
@@ -759,29 +743,11 @@ class UILayout(Record):
         )
 
     def draw_number(self, z, a: float = 1):
-        s_inv = 0
-
         item_count = self.core.digit_count
         if self.core.mode == UIMode.SCORE_BAR:
             item_count = 8
         elif self.core.mode == UIMode.SCORE_ADD:
             item_count = self.core.digit_count + 1
-
-        total_width = 0
-        if item_count > 0:
-            total_width = item_count * self.layout.width + (item_count - 1) * self.layout.gap
-
-        base_x = self.layout.start_x
-
-        if self.layout.alignment == UIAlignment.RIGHT:
-            base_x = self.layout.start_x - total_width
-        elif self.layout.alignment == UIAlignment.CENTER:
-            base_x = self.layout.start_x - total_width / 2
-
-        use_metric_digit_roots = LevelConfig.ui_version == Version.v3 and self.core.mode in (
-            UIMode.SCORE_BAR,
-            UIMode.LIFE,
-        )
 
         for i in range(item_count):
             digit = 0
@@ -805,11 +771,12 @@ class UILayout(Record):
                 digit = floor(self.core.number / 10 ** (self.core.digit_count - 1 - i)) % 10
 
             final_draw_w = self.layout.width
-
-            digit_center_x = base_x + (i * (self.layout.width + self.layout.gap)) + self.layout.width / 2
+            digit_center_x = self.common.center_x - (item_count - 1 - i) * self.layout.advance
+            if self.core.mode == UIMode.SCORE_ADD:
+                digit_center_x = self.common.center_x + i * self.layout.advance
+                if LevelConfig.ui_version == Version.v3:
+                    digit_center_x += self.layout.width / 2
             metric_digit = 0 if digit == 10 else digit
-            if use_metric_digit_roots:
-                digit_center_x = self.common.center_x - (item_count - 1 - i) * (self.layout.width + self.layout.gap)
 
             unscaled_t = self.common.center_y + self.layout.height / 2
             unscaled_b = self.common.center_y - self.layout.height / 2
@@ -822,12 +789,12 @@ class UILayout(Record):
                 unscaled_t = center_y + height / 2
                 unscaled_b = center_y - height / 2
 
-            l = (digit_center_x - final_draw_w / 2) + s_inv * self.common.center_x
-            r = (digit_center_x + final_draw_w / 2) + s_inv * self.common.center_x
-            t = unscaled_t + s_inv * self.common.center_y
-            b = unscaled_b + s_inv * self.common.center_y
-
-            digit_layout = self.layout_combo_number(l=l, r=r, t=t, b=b)
+            digit_layout = self.layout_combo_number(
+                l=digit_center_x - final_draw_w / 2,
+                r=digit_center_x + final_draw_w / 2,
+                t=unscaled_t,
+                b=unscaled_b,
+            )
             if self.core.mode == UIMode.LIFE:
                 ActiveSkin.life.number.get_sprite(number=digit).draw(quad=digit_layout, z=z, a=a)
             else:

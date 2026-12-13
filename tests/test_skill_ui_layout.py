@@ -2,6 +2,7 @@
 
 import unittest
 from contextlib import ExitStack
+from itertools import pairwise
 from math import isclose
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -10,7 +11,7 @@ from sonolus.script.debug import simulation_context
 from sonolus.script.quad import Rect
 from sonolus.script.sprite import Sprite, SpriteGroup
 
-from sekai.lib import events, layout
+from sekai.lib import custom_elements, events, layout
 from sekai.lib.options import SkillMode, Version
 from sekai.lib.skin import SkillIconSpriteSet, UINumberSpriteSet
 
@@ -73,9 +74,9 @@ class SkillUiLayoutTests(unittest.TestCase):
         self.fixed_layout.fixed_h_scale = -1.5 * scale
         layout.init_ui_margin()
 
-    def draw_skill(self, draw_time, effect):
+    def draw_skill(self, draw_time, effect, level=5):
         self.draws.clear()
-        events.draw_skill_bar(draw_time, 2, effect, 5, 300, 1.25, 5.5)
+        events.draw_skill_bar(draw_time, 2, effect, level, 300, 1.25, 5.5)
 
     def test_skill_group_stays_on_screen_during_animation(self):
         for aspect in (8 / 5, 4 / 3, 16 / 9, 21 / 9):
@@ -132,6 +133,61 @@ class SkillUiLayoutTests(unittest.TestCase):
                     300 + events.SKILL_GLYPH_DOT,
                     305,
                 ]
+
+    def test_v1_skill_level_uses_reference_spacing_for_each_supported_level(self):
+        self.config.ui_version = Version.v1
+        self.configure(16 / 9, 0, 0)
+        for level, dot_gap in enumerate((10, 7, 5, 3, 6), 1):
+            with self.subTest(level=level):
+                self.draw_skill(1, SkillMode.HEAL, level)
+                dot, digit = (quad for _, quad, _ in self.draws[-2:])
+                digit_pad = (13, 11, 9, 9, 10)[level - 1]
+                dot_right = dot.tl.x + (dot.tr.x - dot.tl.x) * 29 / 48
+                digit_left = digit.tl.x + (digit.tr.x - digit.tl.x) * digit_pad / 48
+                assert isclose((digit_left - dot_right) * 540, dot_gap)
+
+    def test_v1_hud_number_centers_scale_with_their_bar(self):
+        self.config.ui_version = Version.v1
+        runtime = layout.runtime_ui()
+        number = UINumberSpriteSet(SpriteGroup(300, 18))
+        with (
+            patch.object(custom_elements, "LevelConfig", self.config),
+            patch.object(custom_elements, "aspect_ratio", lambda: self.aspect),
+            patch.object(custom_elements, "runtime_ui", return_value=runtime),
+            patch.object(
+                custom_elements, "ActiveSkin", SimpleNamespace(ui_number=number, life=SimpleNamespace(number=number))
+            ),
+            patch.object(
+                custom_elements, "Options", SimpleNamespace(hide_ui=0, custom_life_bar=True, custom_score_bar=True)
+            ),
+        ):
+            for aspect, scale in ((4 / 3, 0.75), (16 / 9, 1), (21 / 9, 1.25)):
+                with self.subTest(aspect=aspect, scale=scale):
+                    self.configure(aspect, 0, 0)
+                    runtime.primary_metric_config.scale = scale
+                    runtime.secondary_metric_config.scale = scale
+                    pixel = min(1, aspect / (16 / 9)) * scale / 540
+
+                    self.draws.clear()
+                    custom_elements.draw_life_number(575, 0)
+                    life = [(quad.tl.x + quad.tr.x) / 2 for _, quad, _ in self.draws]
+                    assert len(life) == 3
+                    assert isclose(life[-1], layout.layout_life_bar().tr.x - 186.06 * pixel)
+                    assert all(isclose(b - a, 24.1056 * pixel) for a, b in pairwise(life))
+
+                    self.draws.clear()
+                    custom_elements.draw_score_bar_number(510000, 0)
+                    score = [(quad.tl.x + quad.tr.x) / 2 for _, quad, _ in self.draws]
+                    assert len(score) == 8
+                    assert isclose(score[-1], layout.layout_score_bar().tl.x + 388.56 * pixel)
+                    assert all(isclose(b - a, 34.56 * pixel) for a, b in pairwise(score))
+
+                    self.draws.clear()
+                    custom_elements.draw_score_bar_raw_number(2750, 0, 0.35)
+                    added = [(quad.tl.x + quad.tr.x) / 2 for _, quad, _ in self.draws]
+                    assert [sprite for sprite, _, _ in self.draws] == [311, 302, 307, 305, 300]
+                    assert isclose(added[0] - score[-1], 41.04 * pixel)
+                    assert all(isclose(b - a, 21.6 * pixel) for a, b in pairwise(added))
 
     def test_v1_gauges_register_to_their_frame_at_all_scales(self):
         self.config.ui_version = Version.v1

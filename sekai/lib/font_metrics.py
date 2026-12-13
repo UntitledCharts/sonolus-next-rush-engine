@@ -1,6 +1,11 @@
 """Glyph size and pivot calibration for padded skin textures."""
 
 from sonolus.script.array import Array
+from sonolus.script.vec import Vec2
+
+# Centers within the reference level label, aligned using the v1 glyph padding.
+V1_SKILL_PREFIX_CENTERS = Array(Vec2(15, 22), Vec2(40, 22), Vec2(60, 25.2))
+V1_SKILL_DIGIT_CENTERS = Array(Vec2(85, 24), Vec2(84, 23), Vec2(84, 22), Vec2(82, 24), Vec2(84, 22))
 
 COMBO_W = Array(
     1.413333333,

@@ -4,9 +4,12 @@ from sonolus.script.globals import level_memory
 from sonolus.script.interval import lerp, unlerp_clamped
 from sonolus.script.quad import Quad, Rect
 from sonolus.script.record import Record
+from sonolus.script.runtime import aspect_ratio
 from sonolus.script.sprite import Sprite
 from sonolus.script.vec import Vec2
 
+from sekai.lib import font_metrics
+from sekai.lib import hud_geometry as hud
 from sekai.lib.layer import (
     LAYER_BACKGROUND_SIDE,
     LAYER_GAUGE,
@@ -427,6 +430,25 @@ class SkillNumberSpec(Record):
         return result
 
 
+def _draw_v1_skill_level(banner: Quad, level: int, alpha: float):
+    unit = hud.hud_pixel_unit(aspect_ratio())
+    origin = (banner.tl + banner.br) / 2 + Vec2(148.72, 1.56) * unit
+    for i in range(4):
+        glyph = SKILL_GLYPH_L + i
+        center = +Vec2
+        if i < 3:
+            center @= font_metrics.V1_SKILL_PREFIX_CENTERS[i]
+        else:
+            glyph = level
+            center @= font_metrics.V1_SKILL_DIGIT_CENTERS[level - 1]
+        center @= origin + Vec2(center.x, -center.y) * unit
+        half_size = (19.2 if glyph == SKILL_GLYPH_DOT else 24) * unit
+        quad = Rect(
+            l=center.x - half_size, r=center.x + half_size, b=center.y - half_size, t=center.y + half_size
+        ).as_quad()
+        ActiveSkin.skill_number.get_sprite(glyph).draw(quad, LAYER_SKILL_ETC, alpha)
+
+
 def draw_skill_bar(
     draw_time: float, num: int, effect: SkillMode, level: int, value: int, scale: float, duration: float
 ):
@@ -442,7 +464,7 @@ def draw_skill_bar(
 
     anim = enter_progress - exit_progress
 
-    layout = +Quad
+    banner = +Quad
     x_ratio = 0
     y_ratio = 0
     if LevelConfig.ui_version == Version.v3:
@@ -456,22 +478,23 @@ def draw_skill_bar(
         current_center = lerp(start_center, target_center, anim)
         h = SKILL_BAR_H
         w = SKILL_BAR_HALF_W
-        layout @= layout_skill_bar(current_center, w, h)
+        banner @= layout_skill_bar(current_center, w, h)
     else:
         x = 0
         y = 0.633
         current_center = Vec2(x=x, y=y)
         h = 0.1
         w = h * 21
-        layout @= layout_skill_bar(current_center, w, h)
+        banner @= layout_skill_bar(current_center, w, h)
     match effect:
         case SkillMode.SCORE:
-            ActiveSkin.skill_bar_score.draw(layout, LAYER_SKILL_BAR, anim)
+            ActiveSkin.skill_bar_score.draw(banner, LAYER_SKILL_BAR, anim)
         case SkillMode.HEAL:
-            ActiveSkin.skill_bar_life.draw(layout, LAYER_SKILL_BAR, anim)
+            ActiveSkin.skill_bar_life.draw(banner, LAYER_SKILL_BAR, anim)
         case SkillMode.JUDGMENT:
-            ActiveSkin.skill_bar_judgment.draw(layout, LAYER_SKILL_BAR, anim)
+            ActiveSkin.skill_bar_judgment.draw(banner, LAYER_SKILL_BAR, anim)
 
+    layout = +Quad
     if LevelConfig.ui_version == Version.v3:
         x = -7.5 + x_ratio
         y = 0.45 - y_ratio + SKILL_BAR_GROUP_OFFSET_Y
@@ -491,6 +514,10 @@ def draw_skill_bar(
     ActiveSkin.skill_icon.get_sprite(num).draw(layout, LAYER_SKILL_ETC, anim)
 
     if not ActiveSkin.skill_number.available:
+        return
+
+    if LevelConfig.ui_version == Version.v1 and 1 <= level <= 5:
+        _draw_v1_skill_level(banner, level, anim)
         return
 
     text_current_center = +Vec2

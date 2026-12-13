@@ -13,6 +13,10 @@ def hud_unit(aspect: float) -> float:
     return min(1.0, aspect / REFERENCE_ASPECT) / REFERENCE_HALF_HEIGHT
 
 
+def hud_pixel_unit(aspect: float) -> float:
+    return hud_unit(aspect) / REFERENCE_PIXELS_PER_UNIT
+
+
 def hud_anchor(aspect: float, safe_aspect: float, right: bool) -> tuple[float, float]:
     top = 1 - ANCHOR_INSET * hud_unit(aspect)
     x = top * safe_aspect * (1 if right else -1)
@@ -63,6 +67,14 @@ V1_SCORE_MASK_INK = (18 / 600, 599 / 600)
 V1_LIFE_GAUGE_REGION = (79 / 400, 38 / 93, 272 / 400, 48 / 93)
 V1_LIFE_CAP_FRACTION = 19 / (215 + 19)
 V1_LIFE_MENU_REGION = (284 / 400, 0.0, 377 / 400, 1.0)
+
+# Number anchors are offsets in 1080p pixels from the top corner of the v1 bar.
+V1_LIFE_NUMBER_ANCHOR = (-186.06, -29.268)
+V1_SCORE_NUMBER_ANCHOR = (388.56, -118.8)
+V1_SCORE_ADD_OFFSET = (41.04, -6.48)
+V1_LIFE_DIGIT_ADVANCE = 0.31 * 0.72 * REFERENCE_PIXELS_PER_UNIT
+V1_SCORE_DIGIT_ADVANCE = 0.32 * REFERENCE_PIXELS_PER_UNIT
+V1_SCORE_ADD_DIGIT_ADVANCE = 0.2 * REFERENCE_PIXELS_PER_UNIT
 
 
 def score_mask_span(
