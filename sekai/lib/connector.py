@@ -2144,12 +2144,17 @@ def elevation_connector_fracs(
             max_rotation = max(
                 first_sample.rotation, final.rotation, left_middle.rotation, middle.rotation, right_middle.rotation
             )
-            if (
+            accepted = (
                 error_squared <= tolerance * tolerance
                 # Unwrapped angles prevent full turns from aliasing all samples.
                 and max_rotation - min_rotation <= pi / 4
-                and (last - first) * minimum_detail <= 1
-            ) or depth >= 16:
+            ) or depth >= 16
+            # Alpha gradients need short spans but no projected samples. Split accepted
+            # spans evenly instead of bisecting, which samples the edges four times per split.
+            pieces = max(1, ceil((last - first) * minimum_detail))
+            if accepted and len(result) + pieces + pending_count + remaining_turns <= 128:
+                for piece in range(1, pieces):
+                    result.append(lerp(first, last, piece / pieces))
                 result.append(last)
                 first = last
                 first_sample @= final

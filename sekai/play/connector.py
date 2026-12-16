@@ -406,6 +406,7 @@ class Connector(PlayArchetype):
 
             elevation_preparation = alloc(ElevationTransformPreparation)
             elevation_preparation.ready = False
+            elevation_preparation.cache_valid = False
 
             def elevation_transform(interp_frac: float, elevation_frac: float) -> StageTransform:
                 if not elevation_preparation.ready:

@@ -721,14 +721,21 @@ class ElevationTransformPreparation(Record):
     projection: ElevationProjectionPreparation
     head: NoteElevationPreparation
     tail: NoteElevationPreparation
+    # Endpoint transforms depend only on the elevation. Connectors between notes at the same
+    # elevation sample one elevation many times, so keep the last pair.
+    cache_valid: bool
+    cached_elevation: float
+    cached_head: StageTransform
+    cached_tail: StageTransform
 
     def at(self, interp_frac: float, elevation_frac: float) -> StageTransform:
         elevation = lerp(self.head.effective_elevation, self.tail.effective_elevation, elevation_frac)
-        return blend_stage_transform(
-            self.head.at(self.projection, elevation),
-            self.tail.at(self.projection, elevation),
-            interp_frac,
-        )
+        if not self.cache_valid or self.cached_elevation != elevation:
+            self.cached_head @= self.head.at(self.projection, elevation)
+            self.cached_tail @= self.tail.at(self.projection, elevation)
+            self.cached_elevation = elevation
+            self.cache_valid = True
+        return blend_stage_transform(self.cached_head, self.cached_tail, interp_frac)
 
 
 class NoteStageParams(Record):
