@@ -2,8 +2,10 @@
 
 import unittest
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import Mock, patch
 
+from sonolus.script.archetype import PlayArchetype
 from sonolus.script.bucket import Judgment
 from sonolus.script.debug import simulation_context
 from sonolus.script.quad import Rect
@@ -36,7 +38,7 @@ class VoltexCompatibilityTests(unittest.TestCase):
                     patch.object(note, "Options", SimpleNamespace(gauge=gauge)),
                     patch.object(note, "level_life", return_value=native_life),
                 ):
-                    note.init_gauge_life([tap, trace], 1500, 2000)
+                    note.init_gauge_life(cast(list[type[PlayArchetype]], [tap, trace]), 1500, 2000)
                 tap.life.update.assert_called_once_with(
                     perfect_increment=perfect,
                     great_increment=great,
@@ -83,13 +85,8 @@ class VoltexCompatibilityTests(unittest.TestCase):
                 ui.ScoreIndicator.max_score = 1000000
                 ui.ScoreIndicator.total_weight.add(90)
                 for judgment in judgments:
-                    play_ui.ComboJudge.calculate_score(
-                        SimpleNamespace(
-                            judgment=judgment,
-                            note_index=1,
-                            spawn_time=0,
-                        )
-                    )
+                    judge = SimpleNamespace(judgment=judgment, note_index=1, spawn_time=0)
+                    play_ui.ComboJudge.calculate_score(cast(play_ui.ComboJudge, judge))
                 assert abs(ui.ScoreIndicator.score - expected) < 1e-6
 
     def test_hide_judgment_fades_the_cached_sprite(self):
