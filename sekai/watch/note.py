@@ -107,9 +107,10 @@ from sekai.lib.timescale import (
     locate_target,
 )
 from sekai.lib.timescale_consumer import (
-    note_progress,
-    prepare_note_trajectories,
+    FrameProgress,
+    note_visual_progress,
     prepare_note_visual_times,
+    publish_note_progress,
     register_note_group_window,
 )
 from sekai.play.note import derive_note_archetypes
@@ -156,6 +157,7 @@ class WatchBaseNote(WatchArchetype):
     target_position: TargetPosition = entity_data()
     not_render: float = entity_memory()
 
+    frame_progress: FrameProgress = shared_memory()
     trajectory_first: TrajectoryCache = entity_memory()
     trajectory_second: TrajectoryCache = entity_memory()
 
@@ -218,6 +220,7 @@ class WatchBaseNote(WatchArchetype):
         self.data_init_done = 2
 
     def preprocess(self):
+        self.frame_progress.time = inf
         self.spawn_eligibility_time = inf
         self.scheduled_spawn_time = inf
         self.visual_start_time = inf
@@ -411,6 +414,9 @@ class WatchBaseNote(WatchArchetype):
         else:
             return self.target_time
 
+    def update_sequential(self):
+        publish_note_progress(self, time())
+
     def update_parallel(self):
         self.draw_hitbox()
         # Hidden ticks have no sprites, so skip the geometry that would draw nothing.
@@ -430,8 +436,7 @@ class WatchBaseNote(WatchArchetype):
         render_lane, render_size = self.visual_extents
         if render_size <= 0:
             return
-        prepare_note_trajectories(self, self.trajectory_first, self.trajectory_second, time())
-        visual_progress = self.visual_progress
+        visual_progress = note_visual_progress(self, self.trajectory_first, self.trajectory_second, time())
         if not DynamicLayout.progress_start <= visual_progress <= DynamicLayout.progress_cutoff:
             return
         if self.has_stage_transform():
@@ -945,14 +950,6 @@ class WatchBaseNote(WatchArchetype):
         if self.stage_ref.index > 0:
             return self.stage_ref.get().props.full_width <= 0.0
         return True
-
-    @property
-    def progress(self) -> float:
-        return note_progress(self, self.trajectory_first, self.trajectory_second, time())
-
-    @property
-    def visual_progress(self) -> float:
-        return self.progress - self.visual_y_offset
 
     @property
     def has_time_attachment(self) -> bool:

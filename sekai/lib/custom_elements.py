@@ -5,6 +5,7 @@ from sonolus.script.array import Array, Dim
 from sonolus.script.containers import VarArray
 from sonolus.script.globals import level_memory
 from sonolus.script.interval import clamp, lerp, unlerp, unlerp_clamped
+from sonolus.script.quad import Rect
 from sonolus.script.record import Record
 from sonolus.script.runtime import aspect_ratio, is_replay, is_watch, runtime_ui, screen, time
 from sonolus.script.sprite import Sprite, ZIndex
@@ -608,7 +609,22 @@ def draw_life_number(number: int, z: ZIndex, alpha: float = 1.0):
     drawing_ui.draw_number(z=z, a=alpha)
 
 
-def draw_score_bar_number(number: int, z: ZIndex, alpha: float = 1.0):
+SCORE_DIGITS = 8
+
+
+class ScoreGlyph(Record):
+    bounds: Rect
+    sprite: Sprite
+
+
+class ScoreBarCache(Record):
+    # Like StaticUiLayout, geometry and skin are fixed for the current stage.
+    ready: bool
+    number: int
+    glyphs: Array[ScoreGlyph, Dim[8]]
+
+
+def draw_score_bar_number(number: float, z: ZIndex, alpha: float = 1.0, cache: ScoreBarCache | None = None):
     if Options.hide_ui >= 2:
         return
     if not ActiveSkin.ui_number.available:
@@ -616,17 +632,14 @@ def draw_score_bar_number(number: int, z: ZIndex, alpha: float = 1.0):
     if not Options.custom_score_bar:
         return
 
+    score = floor(number)
+    if cache is not None and cache.ready and cache.number == score:
+        for i in range(SCORE_DIGITS):
+            glyph = cache.glyphs[i]
+            glyph.sprite.draw(quad=glyph.bounds.as_quad(), z=z, a=alpha)
+        return
+
     ui = runtime_ui()
-
-    if number == 0:
-        digit_count = 1
-    else:
-        digit_count = 0
-        temp_n = number
-        while temp_n > 0:
-            temp_n = temp_n // 10
-            digit_count += 1
-
     screen_center = +Vec2
     w = h = advance = 0.0
     if LevelConfig.ui_version == Version.v3:
@@ -643,14 +656,17 @@ def draw_score_bar_number(number: int, z: ZIndex, alpha: float = 1.0):
         advance = hud.V1_SCORE_DIGIT_ADVANCE * unit
 
     drawing_ui = UILayout(
-        core=UICoreConfig(number, digit_count, mode=UIMode.SCORE_BAR),
+        core=UICoreConfig(score, SCORE_DIGITS, mode=UIMode.SCORE_BAR),
         common=CommonConfig(
             center_x=screen_center.x,
             center_y=screen_center.y,
         ),
         layout=UILayoutConfig(width=w, advance=advance, height=h),
     )
-    drawing_ui.draw_number(z=z, a=alpha)
+    drawing_ui.draw_number(z=z, a=alpha, cache=cache)
+    if cache is not None:
+        cache.number = score
+        cache.ready = True
 
 
 def draw_score_bar_raw_number(number: int, z: ZIndex, time: float, alpha: float = 1.0):
@@ -742,20 +758,18 @@ class UILayout(Record):
             tr=Vec2(r, t),
         )
 
-    def draw_number(self, z, a: float = 1):
+    def draw_number(self, z, a: float = 1, cache: ScoreBarCache | None = None):
         item_count = self.core.digit_count
-        if self.core.mode == UIMode.SCORE_BAR:
-            item_count = 8
-        elif self.core.mode == UIMode.SCORE_ADD:
+        if self.core.mode == UIMode.SCORE_ADD:
             item_count = self.core.digit_count + 1
 
         for i in range(item_count):
             digit = 0
 
             if self.core.mode == UIMode.SCORE_BAR:
-                power_of_ten = 10 ** (7 - i)
+                power_of_ten = 10 ** (SCORE_DIGITS - 1 - i)
 
-                if self.core.number < power_of_ten and i < 7:
+                if self.core.number < power_of_ten and i < SCORE_DIGITS - 1:
                     digit = 10  # 'special 0'
                 else:
                     digit = floor(self.core.number / power_of_ten) % 10
@@ -798,4 +812,11 @@ class UILayout(Record):
             if self.core.mode == UIMode.LIFE:
                 ActiveSkin.life.number.get_sprite(number=digit).draw(quad=digit_layout, z=z, a=a)
             else:
-                ActiveSkin.ui_number.get_sprite(number=digit).draw(quad=digit_layout, z=z, a=a)
+                sprite = ActiveSkin.ui_number.get_sprite(number=digit)
+                if cache is not None:
+                    glyph = cache.glyphs[i]
+                    glyph.bounds @= Rect(
+                        l=digit_layout.bl.x, r=digit_layout.tr.x, t=digit_layout.tr.y, b=digit_layout.bl.y
+                    )
+                    glyph.sprite @= sprite
+                sprite.draw(quad=digit_layout, z=z, a=a)

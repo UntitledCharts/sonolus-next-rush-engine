@@ -77,7 +77,32 @@ def note_progress(note: Any, first: TrajectoryCache, second: TrajectoryCache, no
     return lerp(head_progress, tail_progress, safe_unlerp_clamped(head_frac, 1.0, target_frac))
 
 
+class FrameProgress(Record):
+    # +inf disables publishing. Linked notes start at -inf so time zero is a cache miss.
+    time: float
+    value: float
+
+
+def register_progress_consumer(note: Any) -> None:
+    # Ordinary unstaged timing needs only a subtraction and the default preempt.
+    if note.is_attached or (note.timescale_group.index > 0 and not Options.disable_timescale):
+        note.frame_progress.time = -inf
+
+
+def publish_note_progress(note: Any, now: float) -> None:
+    # Only the note writes shared memory, after timescale groups update and before parallel drawing.
+    if note.frame_progress.time == inf:
+        return
+    prepare_note_trajectories(note, note.trajectory_first, note.trajectory_second, now)
+    note.frame_progress.value = note_progress(note, note.trajectory_first, note.trajectory_second, now)
+    note.frame_progress.time = now
+
+
 def note_visual_progress(note: Any, first: TrajectoryCache, second: TrajectoryCache, now: float) -> float:
+    # Anchors may never spawn. Lines can also outlive either endpoint or appear first on a seek.
+    if note.frame_progress.time == now:
+        return note.frame_progress.value - note.visual_y_offset
+    prepare_note_trajectories(note, first, second, now)
     return note_progress(note, first, second, now) - note.visual_y_offset
 
 

@@ -146,6 +146,33 @@ class SkillUiLayoutTests(unittest.TestCase):
                 digit_left = digit.tl.x + (digit.tr.x - digit.tl.x) * digit_pad / 48
                 assert isclose((digit_left - dot_right) * 540, dot_gap)
 
+    def test_score_cache_keeps_digits_alpha_and_geometry_after_rewinds(self):
+        skin = SimpleNamespace(ui_number=UINumberSpriteSet(SpriteGroup(300, 18)))
+        options = SimpleNamespace(hide_ui=0, custom_score_bar=True)
+        with (
+            patch.object(custom_elements, "LevelConfig", self.config),
+            patch.object(custom_elements, "aspect_ratio", lambda: self.aspect),
+            patch.object(custom_elements, "runtime_ui", layout.runtime_ui),
+            patch.object(custom_elements, "ActiveSkin", skin),
+            patch.object(custom_elements, "Options", options),
+        ):
+            for version in (Version.v1, Version.v3):
+                self.config.ui_version = version
+                self.configure(16 / 9, 0, 0)
+                cache = +custom_elements.ScoreBarCache
+                for score in (0, 9, 10, 7654321, 10000000, 0):
+                    self.draws.clear()
+                    custom_elements.draw_score_bar_number(score, 0, 0.25)
+                    expected = self.draws.copy()
+                    assert len(expected) == 8
+                    self.draws.clear()
+                    custom_elements.draw_score_bar_number(score, 0, 1, cache)
+                    assert [s for s, _, _ in self.draws] == [s for s, _, _ in expected]
+                    self.draws.clear()
+                    with patch.object(custom_elements.UILayout, "draw_number", side_effect=AssertionError("rebuilt")):
+                        custom_elements.draw_score_bar_number(score + 0.5, 0, 0.25, cache)
+                    assert self.draws == expected
+
     def test_v1_hud_number_centers_scale_with_their_bar(self):
         self.config.ui_version = Version.v1
         runtime = layout.runtime_ui()

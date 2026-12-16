@@ -27,6 +27,7 @@ from sekai.lib.connector import (
     DamageConnectorKind,
     SlideConnectorKind,
     activate_connector_sfx,
+    connector_outside_view,
     connector_sfx_channel,
     current_connector_sfx_is_active,
     deactivate_connector_sfx,
@@ -77,8 +78,8 @@ from sekai.lib.timescale_consumer import (
     extend_note_chain_stage_windows,
     legacy_connector_spawn_time,
     note_visual_progress,
-    prepare_note_trajectories,
     register_connector_group_window,
+    register_progress_consumer,
 )
 from sekai.play import input_manager, note
 
@@ -195,6 +196,8 @@ class Connector(PlayArchetype):
                 self.active_head, self.active_head.target_time, self.active_tail.target_time
             )
 
+        register_progress_consumer(head)
+        register_progress_consumer(tail)
         register_connector_group_window(head, tail, self.segment_head.timescale_group, spawn_time, self.end_time)
         self.start_time = start_time
         self.scheduled_spawn_time = spawn_time
@@ -326,10 +329,28 @@ class Connector(PlayArchetype):
                 head_visual_progress -= head.visual_y_offset
                 tail_visual_progress -= tail.visual_y_offset
             else:
-                prepare_note_trajectories(tail, self.tail_trajectory_first, self.tail_trajectory_second, current_time)
                 tail_visual_progress = note_visual_progress(
                     tail, self.tail_trajectory_first, self.tail_trajectory_second, current_time
                 )
+            head_passed = current_time >= head.target_time and not segment_head.segment_through_judge_line
+            head_frac = 0.0
+            if head_passed:
+                head_frac = safe_unlerp_clamped(head.target_time, tail.target_time, current_time)
+                head_visual_progress = 1.0 - lerp(head.visual_y_offset, tail.visual_y_offset, head_frac)
+            elif not frozen:
+                head_visual_progress = note_visual_progress(
+                    head, self.head_trajectory_first, self.head_trajectory_second, current_time
+                )
+            # In a dense section most connectors are outside the visible span. draw_connector skips them on these
+            # same conditions, so they are tested here, before the transforms and masks it would not use.
+            if connector_outside_view(
+                segment_head.segment_presentation,
+                head_visual_progress,
+                tail_visual_progress,
+                current_time if head_passed else head.target_time,
+                tail.target_time,
+            ):
+                return
             head_transform = +StageTransform
             tail_transform = +StageTransform
             tail_transform @= tail.visual_stage_transform()
@@ -345,9 +366,7 @@ class Connector(PlayArchetype):
             if segment_head.beat == segment_tail.beat:
                 head_alpha_frac = get_connector_alpha_frac(head, segment_head, segment_tail)
                 tail_alpha_frac = get_connector_alpha_frac(tail, segment_head, segment_tail)
-            if current_time >= head.target_time and not segment_head.segment_through_judge_line:
-                head_frac = safe_unlerp_clamped(head.target_time, tail.target_time, current_time)
-                head_visual_progress = 1.0 - lerp(head.visual_y_offset, tail.visual_y_offset, head_frac)
+            if head_passed:
                 head_target_time = time()
                 head_note_alpha = lerp(head_note_alpha, tail_note_alpha, head_frac)
                 if head_alpha_frac >= 0:
@@ -374,13 +393,6 @@ class Connector(PlayArchetype):
                     if not shared_stage_transform:
                         head_transform @= blend_stage_transform(head_transform, tail_transform, head_interp_frac)
             else:
-                if not frozen:
-                    prepare_note_trajectories(
-                        head, self.head_trajectory_first, self.head_trajectory_second, current_time
-                    )
-                    head_visual_progress = note_visual_progress(
-                        head, self.head_trajectory_first, self.head_trajectory_second, current_time
-                    )
                 head_lane = head.visual_lane
                 head_size = head.size
                 head_target_time = head.target_time

@@ -20,6 +20,7 @@ from sonolus.script.vec import Vec2
 from sekai.lib import archetype_names
 from sekai.lib.baseevent import get_event_as, next_event_time_in_list, query_event_list, query_event_list_from
 from sekai.lib.custom_elements import (
+    ScoreBarCache,
     draw_life_number,
     draw_score_bar_number,
     draw_score_bar_raw_number,
@@ -1249,6 +1250,7 @@ def draw_stage_and_accessories(
     background_cover: Quad,
     dead_effect_quads: Array[Quad, Dim[4]],
     ui_layout: StaticUiLayout,
+    score_cache: ScoreBarCache,
     life: float = 1000.0,
     last_time: float = 1e8,
     dead_time: float = 1e8,
@@ -1280,6 +1282,7 @@ def draw_stage_and_accessories(
         note_score,
         note_time,
         ui_layout,
+        score_cache,
         alpha=ui_alpha,
     )
 
@@ -1971,6 +1974,7 @@ def draw_score_bar(
     note_score,
     note_time,
     ui_layout,
+    score_cache: ScoreBarCache,
     alpha,
 ):
     if Options.hide_ui >= 2:
@@ -1981,7 +1985,7 @@ def draw_score_bar(
         return
     if not ActiveSkin.score.available:
         return
-    draw_score_bar_number(score, get_z_alt(LAYER_JUDGMENT, 4).tuple, alpha)
+    draw_score_bar_number(score, get_z_alt(LAYER_JUDGMENT, 4).tuple, alpha, score_cache)
     draw_score_bar_raw_number(
         number=note_score, z=get_z_alt(LAYER_JUDGMENT, 4).tuple, time=time() - note_time, alpha=alpha
     )

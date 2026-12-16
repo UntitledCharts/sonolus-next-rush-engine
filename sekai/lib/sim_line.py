@@ -1,9 +1,20 @@
+from typing import Any
+
 from sonolus.script.interval import clamp, lerp, unlerp, unlerp_clamped
 
 from sekai.lib.layer import get_z, layers
-from sekai.lib.layout import DynamicLayout, StageScreenTransform, approach, get_alpha, layout_sim_line
+from sekai.lib.layout import (
+    IDENTITY_STAGE_SCREEN_TRANSFORM,
+    DynamicLayout,
+    StageScreenTransform,
+    approach,
+    get_alpha,
+    layout_sim_line,
+)
 from sekai.lib.options import Options
 from sekai.lib.skin import ActiveSkin
+from sekai.lib.timescale import group_hide_notes
+from sekai.lib.timescale_consumer import note_visual_progress
 
 
 def sim_line_visible(left_visual_progress: float, right_visual_progress: float) -> bool:
@@ -19,7 +30,48 @@ def sim_line_visible(left_visual_progress: float, right_visual_progress: float) 
     )
 
 
-def draw_sim_line(
+def draw_sim_line(line: Any, now: float):
+    if group_hide_notes(line.left.timescale_group) or group_hide_notes(line.right.timescale_group):
+        return
+    left_alpha = line.left.visual_note_alpha
+    right_alpha = line.right.visual_note_alpha
+    if left_alpha <= 0 or right_alpha <= 0:
+        return
+    left_lane, left_size = line.left.visual_extents
+    right_lane, right_size = line.right.visual_extents
+    if left_size <= 0 or right_size <= 0:
+        return
+    left_visual_progress = note_visual_progress(line.left, line.left_trajectory_first, line.left_trajectory_second, now)
+    right_visual_progress = note_visual_progress(
+        line.right, line.right_trajectory_first, line.right_trajectory_second, now
+    )
+    # Skip the stage transforms for lines that will not be drawn.
+    if not sim_line_visible(left_visual_progress, right_visual_progress):
+        return
+    left_transform = +StageScreenTransform
+    right_transform = +StageScreenTransform
+    # Notes without a stage transform draw with the identity, as in BaseNote.
+    if line.left.has_stage_transform() or line.right.has_stage_transform():
+        left_transform @= line.left.visual_stage_transform().to_screen_transform()
+        right_transform @= line.right.visual_stage_transform().to_screen_transform()
+    else:
+        left_transform @= IDENTITY_STAGE_SCREEN_TRANSFORM
+        right_transform @= IDENTITY_STAGE_SCREEN_TRANSFORM
+    _draw_visible_line(
+        left_lane=left_lane,
+        left_visual_progress=left_visual_progress,
+        left_target_time=line.left.target_time,
+        right_lane=right_lane,
+        right_visual_progress=right_visual_progress,
+        right_target_time=line.right.target_time,
+        left_transform=left_transform,
+        right_transform=right_transform,
+        left_note_alpha=left_alpha,
+        right_note_alpha=right_alpha,
+    )
+
+
+def _draw_visible_line(
     left_lane: float,
     left_visual_progress: float,
     left_target_time: float,
@@ -31,9 +83,6 @@ def draw_sim_line(
     left_note_alpha: float,
     right_note_alpha: float,
 ):
-    if not sim_line_visible(left_visual_progress, right_visual_progress):
-        return
-
     adj_left_progress = clamp(left_visual_progress, DynamicLayout.progress_start, DynamicLayout.progress_cutoff)
     adj_right_progress = clamp(right_visual_progress, DynamicLayout.progress_start, DynamicLayout.progress_cutoff)
     if abs(left_visual_progress - right_visual_progress) > 1e-6:

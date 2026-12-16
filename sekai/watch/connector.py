@@ -65,8 +65,8 @@ from sekai.lib.timescale_consumer import (
     extend_note_chain_stage_windows,
     legacy_connector_spawn_time,
     note_visual_progress,
-    prepare_note_trajectories,
     register_connector_group_window,
+    register_progress_consumer,
 )
 from sekai.watch import note
 
@@ -173,6 +173,8 @@ class WatchConnector(WatchArchetype):
         head.extend_stage_windows(start_time - 1.0, self.end_time + 1.0)
         tail.extend_stage_windows(start_time - 1.0, self.end_time + 1.0)
 
+        register_progress_consumer(head)
+        register_progress_consumer(tail)
         register_connector_group_window(head, tail, self.segment_head.timescale_group, start_time, self.end_time)
 
         if self.head_ref.index == self.active_head_ref.index:
@@ -248,7 +250,6 @@ class WatchConnector(WatchArchetype):
                 head_visual_progress -= head.visual_y_offset
                 tail_visual_progress -= tail.visual_y_offset
             else:
-                prepare_note_trajectories(tail, self.tail_trajectory_first, self.tail_trajectory_second, current_time)
                 tail_visual_progress = note_visual_progress(
                     tail, self.tail_trajectory_first, self.tail_trajectory_second, current_time
                 )
@@ -258,7 +259,6 @@ class WatchConnector(WatchArchetype):
                 head_frac = safe_unlerp_clamped(head.target_time, tail.target_time, current_time)
                 head_visual_progress = 1.0 - lerp(head.visual_y_offset, tail.visual_y_offset, head_frac)
             elif not frozen:
-                prepare_note_trajectories(head, self.head_trajectory_first, self.head_trajectory_second, current_time)
                 head_visual_progress = note_visual_progress(
                     head, self.head_trajectory_first, self.head_trajectory_second, current_time
                 )

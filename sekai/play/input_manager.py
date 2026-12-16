@@ -175,6 +175,12 @@ class InputManager(PlayArchetype):
 
 
 def update_input_state():
+    if len(InputState.recent_note_input_times) == 0 and len(InputState.last_empty_lanes) == 0:
+        return
+    if len(processed_touches()) == 0:
+        InputState.recent_note_input_times.clear()
+        InputState.last_empty_lanes.clear()
+        return
     old_recent_note_input_times = +InputState.recent_note_input_times
     old_empty_lanes = +InputState.last_empty_lanes
     InputState.recent_note_input_times.clear()

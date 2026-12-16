@@ -109,9 +109,10 @@ from sekai.lib.timescale import (
     locate_target,
 )
 from sekai.lib.timescale_consumer import (
-    note_progress,
-    prepare_note_trajectories,
+    FrameProgress,
+    note_visual_progress,
     prepare_note_visual_times,
+    publish_note_progress,
     register_note_group_window,
 )
 from sekai.play import input_manager
@@ -163,6 +164,7 @@ class BaseNote(PlayArchetype):
     scheduled_spawn_time: float = entity_data()
     target_position: TargetPosition = entity_data()
 
+    frame_progress: FrameProgress = shared_memory()
     trajectory_first: TrajectoryCache = entity_memory()
     trajectory_second: TrajectoryCache = entity_memory()
 
@@ -273,6 +275,7 @@ class BaseNote(PlayArchetype):
         self.data_init_done = 2
 
     def preprocess(self):
+        self.frame_progress.time = inf
         self.spawn_eligibility_time = inf
         self.scheduled_spawn_time = inf
         self.visual_start_time = inf
@@ -376,6 +379,7 @@ class BaseNote(PlayArchetype):
         if self.pending_despawn:
             return
 
+        publish_note_progress(self, time())
         if self.pending_post_judge:
             self.pending_post_judge = False
             self.post_judge()
@@ -551,8 +555,7 @@ class BaseNote(PlayArchetype):
         render_lane, render_size = self.visual_extents
         if render_size <= 0:
             return
-        prepare_note_trajectories(self, self.trajectory_first, self.trajectory_second, time())
-        visual_progress = self.visual_progress
+        visual_progress = note_visual_progress(self, self.trajectory_first, self.trajectory_second, time())
         if not DynamicLayout.progress_start <= visual_progress <= DynamicLayout.progress_cutoff:
             return
         if self.has_stage_transform():
@@ -1256,14 +1259,6 @@ class BaseNote(PlayArchetype):
             self.active_connector_info.head_judgment_frame = input_manager.InputState.frame
         if self.should_play_hit_effects:
             PlayLevelMemory.last_note_sfx_time = time()
-
-    @property
-    def progress(self) -> float:
-        return note_progress(self, self.trajectory_first, self.trajectory_second, time())
-
-    @property
-    def visual_progress(self) -> float:
-        return self.progress - self.visual_y_offset
 
     def _basic_input_geometry(self, context: InputGeometryContext | FrameInputGeometryContext) -> InputGeometry:
         result = +InputGeometry

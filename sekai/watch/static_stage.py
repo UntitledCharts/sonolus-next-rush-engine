@@ -2,7 +2,7 @@ from sonolus.script.archetype import EntityRef, WatchArchetype, callback, entity
 from sonolus.script.runtime import is_skip, time
 
 from sekai.lib import archetype_names
-from sekai.lib.custom_elements import LifeManager, ScoreIndicator
+from sekai.lib.custom_elements import LifeManager, ScoreBarCache, ScoreIndicator
 from sekai.lib.events import reset_fever_bounds
 from sekai.lib.initialization import LastNote
 from sekai.lib.layout import (
@@ -17,6 +17,7 @@ from sekai.watch.dynamic_stage import WatchDynamicStage
 class WatchStaticStage(WatchArchetype):
     name = archetype_names.STATIC_STAGE
     dead_time: float = entity_memory()
+    score_cache: ScoreBarCache = entity_memory()
 
     def spawn_time(self) -> float:
         return -1e8
@@ -26,6 +27,7 @@ class WatchStaticStage(WatchArchetype):
 
     def initialize(self):
         self.dead_time = -2
+        self.score_cache.ready = False
 
     @callback(order=-3)
     def update_sequential(self):
@@ -42,6 +44,7 @@ class WatchStaticStage(WatchArchetype):
             StaticStageData.background_cover,
             StaticStageData.dead_effect_quads,
             StaticStageData.ui_layout,
+            self.score_cache,
             LifeManager.life,
             LastNote.last_time,
             self.dead_time,
