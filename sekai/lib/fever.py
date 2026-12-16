@@ -1,4 +1,4 @@
-from typing import Any, Protocol, Self
+from typing import Any, Protocol
 
 from sonolus.script.archetype import EntityRef
 from sonolus.script.containers import sort_linked_entities
@@ -14,19 +14,28 @@ class FeverWindows:
 
 
 class FeverEventLike(Protocol):
-    start_time: float
+    @property
+    def start_time(self) -> float: ...
+
+    @property
+    def next_ref(self) -> EntityRef[Any]: ...
+
+    def ref(self) -> EntityRef[Any]: ...
+
+
+class FeverChanceLike(FeverEventLike, Protocol):
     end_time: float
+
+
+class FeverStartLike(FeverEventLike, Protocol):
     chance_index: int
-    next_ref: EntityRef[Any]
-
-    def ref(self) -> EntityRef[Self]: ...
 
 
-class FeverEventClass(Protocol):
-    def at(self, index: int) -> FeverEventLike: ...
+class FeverEventClass[T: FeverEventLike](Protocol):
+    def at(self, index: int, /) -> T: ...
 
 
-def prepare_fever_windows(chances: FeverEventClass, starts: FeverEventClass):
+def prepare_fever_windows(chances: FeverEventClass[FeverChanceLike], starts: FeverEventClass[FeverStartLike]):
     # Authored entities hold the lists: O(F log F) sorting, O(F) pairing, no capacity limit.
     if FeverWindows.chance_head > 0:
         FeverWindows.chance_head = sort_linked_entities(
@@ -60,7 +69,7 @@ def prepare_fever_windows(chances: FeverEventClass, starts: FeverEventClass):
     require(start_index == 0, "FeverStart requires a preceding FeverChance")
 
 
-def advance_fever_window(chances: FeverEventClass, index: int, target_time: float) -> int:
+def advance_fever_window(chances: FeverEventClass[FeverChanceLike], index: int, target_time: float) -> int:
     # Called during the existing sorted note pass. Each window is visited at most once.
     while index > 0 and target_time >= chances.at(index).end_time:
         index = chances.at(index).next_ref.index

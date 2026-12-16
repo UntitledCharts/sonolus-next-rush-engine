@@ -6,6 +6,7 @@ import random
 import unittest
 from contextlib import ExitStack
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import patch
 
 # Register modes before importing the mutually dependent note and UI modules.
@@ -240,7 +241,9 @@ class FeverWindowTests(unittest.TestCase):
         self.assign_notes(play_init, notes)
         with patch.object(play_ui.note.BaseNote, "at", notes.at), patch.object(play_ui, "FeverChance", self.chances):
             for index, judgment in ((2, Judgment.PERFECT), (1, Judgment.MISS), (3, Judgment.GREAT), (4, Judgment.MISS)):
-                play_ui.ComboJudge.check_fever_count(SimpleNamespace(note_index=index, judgment=judgment))
+                play_ui.ComboJudge.check_fever_count(
+                    cast(play_ui.ComboJudge, SimpleNamespace(note_index=index, judgment=judgment))
+                )
         assert (self.chances.at(1).hits, self.chances.at(1).cant_super) == (0, True)
         assert (self.chances.at(2).hits, self.chances.at(2).cant_super) == (2, False)
 
@@ -253,7 +256,9 @@ class FeverWindowTests(unittest.TestCase):
             ):
                 self.chances.reads = 0
                 for _ in range(100):
-                    play_ui.ComboJudge.check_fever_count(SimpleNamespace(note_index=1, judgment=Judgment.PERFECT))
+                    play_ui.ComboJudge.check_fever_count(
+                        cast(play_ui.ComboJudge, SimpleNamespace(note_index=1, judgment=Judgment.PERFECT))
+                    )
                 assert self.chances.reads == 100
 
     def test_each_play_window_emits_its_own_chance_and_start(self):

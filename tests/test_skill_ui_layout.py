@@ -50,16 +50,11 @@ class SkillUiLayoutTests(unittest.TestCase):
         )
         stack.enter_context(patch.object(events, "Options", SimpleNamespace(hide_ui=0, skill_effect=True)))
         stack.enter_context(patch.object(events, "ActiveSkin", skin))
-        stack.enter_context(
-            patch.object(
-                layout,
-                "runtime_ui",
-                return_value=SimpleNamespace(
-                    primary_metric_config=SimpleNamespace(scale=1),
-                    secondary_metric_config=SimpleNamespace(scale=1),
-                ),
-            )
+        self.runtime = SimpleNamespace(
+            primary_metric_config=SimpleNamespace(scale=1),
+            secondary_metric_config=SimpleNamespace(scale=1),
         )
+        stack.enter_context(patch.object(layout, "runtime_ui", return_value=self.runtime))
         stack.enter_context(patch.object(Sprite, "is_available", property(lambda sprite: True)))
         stack.enter_context(
             patch.object(Sprite, "draw", lambda sprite, quad, z=0, a=1: self.draws.append((sprite.id, +quad, a)))
@@ -175,7 +170,7 @@ class SkillUiLayoutTests(unittest.TestCase):
 
     def test_v1_hud_number_centers_scale_with_their_bar(self):
         self.config.ui_version = Version.v1
-        runtime = layout.runtime_ui()
+        runtime = self.runtime
         number = UINumberSpriteSet(SpriteGroup(300, 18))
         with (
             patch.object(custom_elements, "LevelConfig", self.config),
@@ -221,7 +216,7 @@ class SkillUiLayoutTests(unittest.TestCase):
         for aspect, scale in ((4 / 3, 0.75), (16 / 9, 1), (21 / 9, 1.25)):
             with self.subTest(aspect=aspect, scale=scale):
                 self.configure(aspect, 0.1, 0.1)
-                runtime = layout.runtime_ui()
+                runtime = self.runtime
                 runtime.primary_metric_config.scale = scale
                 runtime.secondary_metric_config.scale = scale
                 score = layout.layout_score_bar()

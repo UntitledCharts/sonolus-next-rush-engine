@@ -3,9 +3,11 @@ import random
 import unittest
 from math import inf
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import patch
 
 from sonolus.script.array import Array, Dim
+from sonolus.script.containers import VarArray
 from sonolus.script.debug import simulation_context
 
 from sekai.lib import timescale as ts
@@ -43,11 +45,14 @@ class TimescaleTimeIndexTests(unittest.TestCase):
                             leaf_magnitude=0,
                             leaf_escape=0,
                         )
-                    group = SimpleNamespace(
-                        first_ref=SimpleNamespace(index=1 if count else 0),
-                        last_ref=count,
-                        tree_root=0,
-                        has_scroll=scroll,
+                    group = cast(
+                        ts.TimescaleGroupLike,
+                        SimpleNamespace(
+                            first_ref=SimpleNamespace(index=1 if count else 0),
+                            last_ref=count,
+                            tree_root=0,
+                            has_scroll=scroll,
+                        ),
                     )
                     with patch.object(ts, "_marker", side_effect=lambda i, nodes=nodes: nodes[int(i)]):
                         ts._prepare_event_index(group, time_only=scroll)
@@ -59,7 +64,12 @@ class TimescaleTimeIndexTests(unittest.TestCase):
                             assert cursor == bisect.bisect_right(times, now), (count, scroll, now)
 
     def test_scroll_time_tree_never_enables_coordinate_pruning(self):
-        sources = [SimpleNamespace(group=1, preempt=1, offset_min=0, offset_max=0)]
+        sources = VarArray[visibility.VisibilitySource, Dim[4]].new()
+        sources.append(
+            visibility.VisibilitySource(
+                group=1, hit_time=0, preempt=1, offset_min=0, offset_max=0, clamp_after_hit=False
+            )
+        )
         with (
             patch.object(visibility, "Options", SimpleNamespace(disable_timescale=False)),
             patch.object(visibility, "_require_group", return_value=SimpleNamespace(has_scroll=True, tree_root=1)),

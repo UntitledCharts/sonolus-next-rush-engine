@@ -6,6 +6,7 @@ import gzip
 import random
 import struct
 import unittest
+from typing import Any, cast
 
 from sonolus.backend.blocks import PlayBlock
 from sonolus.backend.interpret import Interpreter
@@ -83,7 +84,7 @@ class CompiledFeverTests(unittest.TestCase):
                 )
             )
         )
-        cls.payload = unpackage_data(packaged.play_data)
+        cls.payload = cast(dict[str, Any], unpackage_data(packaged.play_data))
         cls.nodes = []
         for n in cls.payload["nodes"]:
             cls.nodes.append(

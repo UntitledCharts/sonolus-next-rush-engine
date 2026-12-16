@@ -197,7 +197,7 @@ class MaskedEffectTests(unittest.TestCase):
             ),
             patch.object(watch_note, "schedule_note_slot_effects") as schedule,
         ):
-            watch_note.WatchBaseNote.schedule_slot_effects_at(fake, 4)
+            watch_note.WatchBaseNote.schedule_slot_effects_at(cast(watch_note.WatchBaseNote, fake), 4)
         assert schedule.call_args.args[1:3] == (0, 1)
         stage = schedule.call_args.kwargs["stage"]
         camera = layout.LayoutTransform(
@@ -285,7 +285,7 @@ class MaskedEffectTests(unittest.TestCase):
                                 size_zoom=1,
                             )
                             with patch.object(layout, "current_layout_transform", return_value=camera):
-                                cls.update_parallel(fake)
+                                cls.update_parallel.__get__(fake)()
                             transform = render.call_args.kwargs["transform"]
                             assert isclose(transform.apply(Vec2(0, -0.5)).y, -0.5 + elevation * width)
                             assert render.call_args.args[3:5] == (-1, 1)
@@ -306,7 +306,7 @@ class MaskedEffectTests(unittest.TestCase):
                 fake.screen_transform = cls.screen_transform.__get__(fake)
                 fever = SimpleNamespace(min_l=1e8, max_r=-1e8)
                 with patch.object(module, "Fever", fever):
-                    cls.fever_boundary(fake)
+                    cls.fever_boundary.__get__(fake)()
                 assert (fever.min_l, fever.max_r) == (1, 3)
                 assert fever.alpha_l == fever.alpha_r == 0.8
                 assert fever.has_active
@@ -402,7 +402,7 @@ class DynamicAuraBudgetTests(unittest.TestCase):
         for module, cls in ((play_note, play_note.BaseNote), (watch_note, watch_note.WatchBaseNote)):
             with simulation_context(), patch.object(module.InputGeometryContext, "at", return_value=None):
                 fixed = SimpleNamespace(is_attached=False, stage_ref=SimpleNamespace(index=0))
-                assert cls.aura_pool_limit(fixed, 0) == 12
+                assert cls.aura_pool_limit.__get__(fixed)(0) == 12
                 for attached in (False, True):
                     for width, expected in ((6, 12), (12, 12), (24, 24), (24.5, 25)):
                         fake = SimpleNamespace(
@@ -412,4 +412,4 @@ class DynamicAuraBudgetTests(unittest.TestCase):
                                 stage_bounds=Interval(-width / 2, width / 2)
                             ),
                         )
-                        assert cls.aura_pool_limit(fake, 0) == expected
+                        assert cls.aura_pool_limit.__get__(fake)(0) == expected

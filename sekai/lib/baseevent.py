@@ -1,7 +1,7 @@
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, cast
 
-from sonolus.script.archetype import EntityRef, entity_data
+from sonolus.script.archetype import AnyArchetype, EntityRef, entity_data
 from sonolus.script.array import Array, Dim
 
 from sekai.lib.ease import EaseType, in_out_step_jump_time
@@ -61,13 +61,13 @@ def _at_or_before(value: float, key: float, strict: bool) -> bool:
     return value <= key
 
 
-def query_event_list[T: BaseEvent, K: float](
-    first_ref: EntityRef[T],  # pyright: ignore[reportInvalidTypeArguments]
+def query_event_list[T: AnyArchetype, K: float](
+    first_ref: EntityRef[T],
     key: K,
     accessor: Callable[[T], K],
     strict: bool = False,
     cursor: int = 0,
-) -> tuple[EntityRef[T], EntityRef[T]]:  # pyright: ignore[reportInvalidTypeArguments]
+) -> tuple[EntityRef[T], EntityRef[T]]:
     ref_type = type(first_ref)
     a = ref_type(0)
     b = ref_type(0)
@@ -79,32 +79,32 @@ def query_event_list[T: BaseEvent, K: float](
         b.index = first_ref.index
         return result
     a.index = first_ref.index
-    level = first.skip_levels - 1
+    level = cast(BaseEvent, first).skip_levels - 1
     if cursor > 0 and level >= 2:
         a.index = cursor
         if _at_or_before(accessor(a.get()), key, strict):
-            b.index = a.get().next_ref.index
+            b.index = cast(BaseEvent, a.get()).next_ref.index
             if b.index <= 0 or not _at_or_before(accessor(b.get()), key, strict):
                 return result
             # Walk no farther than the skip-index search costs. Large jumps
             # fall back to that index instead of scanning the whole event list.
             for _ in range(level + 1):
                 a.index = b.index
-                b.index = a.get().next_ref.index
+                b.index = cast(BaseEvent, a.get()).next_ref.index
                 if b.index <= 0 or not _at_or_before(accessor(b.get()), key, strict):
                     return result
         a.index = first_ref.index
     while level >= 0:
-        next_skip = +a.get().skip_refs[level].with_archetype(type(first))  # pyright: ignore[reportArgumentType]
+        next_skip = +cast(BaseEvent, a.get()).skip_refs[level].with_archetype(type(first))
         while next_skip.index > 0 and _at_or_before(accessor(next_skip.get()), key, strict):
             a.index = next_skip.index
-            next_skip.index = a.get().skip_refs[level].index
+            next_skip.index = cast(BaseEvent, a.get()).skip_refs[level].index
         level -= 1
-    b.index = a.get().next_ref.index
+    b.index = cast(BaseEvent, a.get()).next_ref.index
     return result
 
 
-def query_event_list_from[T: BaseEvent, K: float](
+def query_event_list_from[T: AnyArchetype, K: float](
     first_ref: EntityRef[T], key: K, accessor: Callable[[T], K], cursor: int, strict: bool = False
 ) -> tuple[EntityRef[T], EntityRef[T]]:
     """Use a frame cursor while preserving indexed searches for other callers."""

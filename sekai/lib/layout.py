@@ -1463,7 +1463,7 @@ class JudgmentLaneInput(Record):
         lane = -1
         distance_squared = 0.0
         if self.lane_width > 0 and above <= self.height and -self.side_margin <= along <= end + self.side_margin:
-            lane = clamp(round(along / self.lane_width), 0, self.last_lane)
+            lane = max(0, min(self.last_lane, round(along / self.lane_width)))
             distance_past_edge = along - clamp(along, 0, end)
             distance_squared = above**2 + distance_past_edge**2
         return lane, distance_squared

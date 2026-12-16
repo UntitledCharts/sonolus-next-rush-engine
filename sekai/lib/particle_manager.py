@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from math import floor, inf
+from typing import TYPE_CHECKING
 
 from sonolus.script.array import Array, Dim
 from sonolus.script.bucket import Judgment
@@ -99,17 +100,28 @@ class ParticlePage(Record):
     entries: VarArray[ParticlePageEntry, Dim[8]]
 
 
+# Dim is a Literal, so computed dimensions are only available at runtime.
+if TYPE_CHECKING:
+    _PoolCount = int
+    _LaneCount = int
+    _HoldSlots = int
+else:
+    _PoolCount = Dim[PARTICLE_POOL_COUNT]
+    _LaneCount = Dim[LANE_COUNT]
+    _HoldSlots = Dim[2 * HOLD_POOL_LIMIT]
+
+
 @level_memory
 class ParticleHandler:
     epoch: int
-    serials: Array[int, Dim[PARTICLE_POOL_COUNT]]
-    aura_limits: Array[int, Dim[PARTICLE_POOL_COUNT]]
-    lanes: Array[Array[int, Dim[LANE_COUNT]], Dim[4]]
-    hold_owners: Array[int, Dim[2 * HOLD_POOL_LIMIT]]
-    hold_deadlines: Array[float, Dim[2 * HOLD_POOL_LIMIT]]
-    hold_epochs: Array[int, Dim[2 * HOLD_POOL_LIMIT]]
-    empty_handles: Array[int, Dim[LANE_COUNT]]
-    empty_deadlines: Array[float, Dim[LANE_COUNT]]
+    serials: Array[int, _PoolCount]
+    aura_limits: Array[int, _PoolCount]
+    lanes: Array[Array[int, _LaneCount], Dim[4]]
+    hold_owners: Array[int, _HoldSlots]
+    hold_deadlines: Array[float, _HoldSlots]
+    hold_epochs: Array[int, _HoldSlots]
+    empty_handles: Array[int, _LaneCount]
+    empty_deadlines: Array[float, _LaneCount]
 
 
 def clear_particles():

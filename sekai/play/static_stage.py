@@ -1,4 +1,4 @@
-from sonolus.script.archetype import PlayArchetype, callback, entity_memory, get_archetype_by_name
+from sonolus.script.archetype import PlayArchetype, callback, entity_memory
 from sonolus.script.array import Array, Dim
 from sonolus.script.containers import VarArray
 from sonolus.script.globals import level_memory
@@ -18,7 +18,7 @@ from sekai.lib.layout import (
 from sekai.lib.level_config import LevelConfig
 from sekai.lib.stage import draw_stage_and_accessories, play_lane_hit_effects
 from sekai.lib.streams import Streams
-from sekai.play import custom_elements, input_manager
+from sekai.play import custom_elements, dynamic_stage, input_manager
 from sekai.play.common import PlayLevelMemory
 
 
@@ -71,7 +71,7 @@ class StaticStage(PlayArchetype):
                 if candidate.frame != frame or candidate.stage_index <= 0:
                     continue
                 if input_manager.register_empty_input(touch, candidate.lane_index, candidate.stage_index):
-                    stage = get_archetype_by_name(archetype_names.STAGE).at(candidate.stage_index)
+                    stage = dynamic_stage.DynamicStage.at(candidate.stage_index)
                     play_lane_hit_effects(
                         candidate.lane, sfx=sfx, transform=stage.screen_transform(), y_offset=stage.props.y_offset
                     )

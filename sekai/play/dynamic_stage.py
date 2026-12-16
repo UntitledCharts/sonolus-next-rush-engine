@@ -52,9 +52,8 @@ from sekai.lib.stage import (
     stage_y_offset_bounds,
     update_prepared_stage_props,
 )
-from sekai.play import input_manager
+from sekai.play import input_manager, static_stage
 from sekai.play.events import SkillActive
-from sekai.play.static_stage import EmptyInputCandidate, StageMemory
 
 
 class CameraChange(PlayArchetype, BaseEvent):
@@ -268,9 +267,9 @@ class DynamicStage(PlayArchetype):
             lane_index, distance = bounds.lane_at(touch.position)
             if lane_index < 0:
                 continue
-            candidate = StageMemory.empty_input_candidates[i]
+            candidate = static_stage.StageMemory.empty_input_candidates[i]
             if candidate.frame != frame or distance < candidate.distance_squared:
-                candidate @= EmptyInputCandidate(
+                candidate @= static_stage.EmptyInputCandidate(
                     frame=frame,
                     stage_index=self.index,
                     lane_index=lane_index,

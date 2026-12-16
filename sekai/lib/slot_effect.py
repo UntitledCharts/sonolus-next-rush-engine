@@ -1,4 +1,5 @@
 from math import ceil, floor
+from typing import TYPE_CHECKING
 
 from sonolus.script.array import Array, Dim
 from sonolus.script.globals import level_memory
@@ -45,10 +46,17 @@ class SlotGeneration(Record):
     epoch: int
 
 
+# Sonolus resolves the exact dimension from the registered skin at import time.
+if TYPE_CHECKING:
+    _SlotCount = int
+else:
+    _SlotCount = Dim[SLOT_KIND_COUNT + 13]
+
+
 @level_memory
 class SlotEffectHandler:
     epoch: int
-    slots: Array[SlotGeneration, Dim[SLOT_KIND_COUNT + 13]]
+    slots: Array[SlotGeneration, _SlotCount]
     aura_limits: Array[int, Dim[13]]
 
 

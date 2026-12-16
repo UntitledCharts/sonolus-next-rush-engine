@@ -5,6 +5,7 @@ import gzip
 import struct
 import unittest
 from collections import Counter
+from typing import Any, cast
 
 from sonolus.backend.blocks import PlayBlock
 from sonolus.backend.interpret import Interpreter
@@ -101,7 +102,7 @@ def compile_fixture():
     packaged = package_engine(
         EngineData(play=PlayMode(archetypes=[IndexProbe, TimescaleGroup, TimescaleChange, IndexedEvent]))
     )
-    payload = unpackage_data(packaged.play_data)
+    payload = cast(dict[str, Any], unpackage_data(packaged.play_data))
     nodes = []
     for node in payload["nodes"]:
         nodes.append(

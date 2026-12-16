@@ -1,9 +1,14 @@
 import random
 import unittest
 from types import SimpleNamespace
-from typing import ClassVar
+from typing import TYPE_CHECKING, ClassVar, cast
 
 from sekai.lib.baseevent import query_event_list, query_event_list_from
+
+if TYPE_CHECKING:
+    from sonolus.script.archetype import EntityRef
+
+    from sekai.play.dynamic_stage import CameraChange
 
 
 class EventRef:
@@ -65,4 +70,4 @@ def make_events(times):
         )
         for i, t in enumerate(times, 1)
     }
-    return EventRef(1 if count else 0)
+    return cast("EntityRef[CameraChange]", EventRef(1 if count else 0))

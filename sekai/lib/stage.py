@@ -462,9 +462,6 @@ class FrameStageInputGeometry(Record):
     geometry: InputGeometry
 
 
-FRAME_INPUT_STAGE_CACHE_SIZE = 8
-
-
 @level_memory
 class FrameInputCache:
     layout_valid: bool
@@ -473,7 +470,7 @@ class FrameInputCache:
     reuse: bool
     time: float
     layout: LayoutTransform
-    stages: Array[FrameStageInputGeometry, Dim[FRAME_INPUT_STAGE_CACHE_SIZE]]
+    stages: Array[FrameStageInputGeometry, Dim[8]]
 
 
 class FrameInputGeometryContext(Record):
@@ -501,7 +498,7 @@ class FrameInputGeometryContext(Record):
 
     def stage_geometry(self, stage: DynamicStageLike) -> InputGeometry:
         index = stage.index
-        entry = FrameInputCache.stages[index % FRAME_INPUT_STAGE_CACHE_SIZE]
+        entry = FrameInputCache.stages[index % len(FrameInputCache.stages)]
         if entry.stage_index != index or entry.frame != self.frame or entry.time != self.time:
             _sample_stage_input_geometry(entry.geometry, stage, self.layout, self.time)
             entry.stage_index = index

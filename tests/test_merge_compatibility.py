@@ -4,6 +4,7 @@ import unittest
 from math import isclose
 from struct import pack, unpack
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import patch
 
 from sonolus.script.interval import Interval
@@ -59,7 +60,7 @@ class ElevationCompatibilityTests(unittest.TestCase):
             judgment_window=SimpleNamespace(bad=Interval(-0.12, 0.12), perfect=Interval(-0.04, 0.04)),
         )
         with patch.object(play_note, "input_offset", return_value=0.025):
-            play_note.BaseNote.prepare_input_intervals(fake)
+            play_note.BaseNote.prepare_input_intervals(cast(play_note.BaseNote, fake))
         assert isclose(fake.unadjusted_input_interval.start, 1.88)
         assert isclose(fake.input_interval.start, 1.905)
         assert isclose(fake.input_interval.end, 2.145)
@@ -78,7 +79,7 @@ class ElevationCompatibilityTests(unittest.TestCase):
             patch.object(play_note, "beat_to_time", side_effect=lambda beat: beat / 2),
             patch.object(play_note, "input_offset", return_value=-0.025),
         ):
-            play_note.BaseNote.prepare_input_intervals(fake)
+            play_note.BaseNote.prepare_input_intervals(cast(play_note.BaseNote, fake))
         assert isclose(fake.unadjusted_input_interval.start, 1.75)
         assert isclose(fake.unadjusted_input_interval.end, 2)
         assert isclose(fake.input_interval.start, 1.725)
@@ -95,9 +96,13 @@ class ElevationCompatibilityTests(unittest.TestCase):
                     target_time=2,
                     elevation=2,
                 )
-                fake.head_ease_frac = cls.head_ease_frac.fget(fake)
+                head = cls.head_ease_frac.fget
+                tail = cls.tail_ease_frac.fget
+                assert head is not None
+                assert tail is not None
+                fake.head_ease_frac = head(fake)
                 assert fake.head_ease_frac == 0.5
-                assert cls.tail_ease_frac.fget(fake) == 0.5
+                assert tail(fake) == 0.5
 
     def test_revision_two_elevation_is_independent_of_stage_tilt(self):
         for tilt in (0.0, 0.5, 1.0):
@@ -117,13 +122,15 @@ class ElevationCompatibilityTests(unittest.TestCase):
         for module, cls in ((play_note, play_note.BaseNote), (watch_note, watch_note.WatchBaseNote)):
             with self.subTest(mode=module.__name__):
                 fake = SimpleNamespace(stage_ref=SimpleNamespace(index=0), lane=0, elevation=2)
-                fake._basic_stage_transform_at = lambda t, cls=cls, fake=fake: cls._basic_stage_transform_at(fake, t)
+                fake._basic_stage_transform_at = cls._basic_stage_transform_at.__get__(fake)
                 with (
                     patch.object(module, "camera_layout_transform_at_time", return_value=self.camera),
                     patch.object(module, "current_layout_transform", return_value=self.camera),
                 ):
-                    geometry = cls._basic_input_geometry(fake, SimpleNamespace(time=1))
-                    visual = cls._basic_visual_stage_transform(fake)
+                    context = +module.InputGeometryContext
+                    context.time = 1
+                    geometry = cls._basic_input_geometry.__get__(fake)(context)
+                    visual = cls._basic_visual_stage_transform.__get__(fake)()
                 for transform in (geometry.transform, visual):
                     target = transform.to_screen_transform().apply(Vec2(0, -0.5))
                     assert isclose(target.y, -0.3)

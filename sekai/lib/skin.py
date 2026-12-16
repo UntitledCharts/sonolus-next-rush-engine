@@ -104,6 +104,9 @@ _STYLE_SPRITE_INDEX = {name: index for index, name in enumerate(_STYLE_SPRITE_NA
 
 @skin
 class BaseSkin:
+    if TYPE_CHECKING:
+        _sprites_: list[str]  # Populated by @skin.
+
     render_mode: RenderMode = RenderMode.LIGHTWEIGHT
 
     cover: StandardSprite.STAGE_COVER

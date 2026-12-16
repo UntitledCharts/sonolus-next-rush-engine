@@ -3,6 +3,7 @@
 import unittest
 from contextlib import ExitStack
 from types import SimpleNamespace as Namespace
+from typing import cast
 from unittest.mock import Mock, patch
 
 from sonolus.script.array import Array, Dim
@@ -119,7 +120,9 @@ class ConnectorChannelOwnershipTests(unittest.TestCase):
         assert lib.current_connector_sfx_is_active(K.ACTIVE_CRITICAL)
 
     def test_same_frame_replacement_changes_owner_and_restarts_only_that_cue(self):
-        manager = Namespace(sfx=+Array[LoopedEffectHandle, Dim[2]], last_head=+Array[int, Dim[2]])
+        manager = cast(
+            play.ConnectorSfxManager, Namespace(sfx=+Array[LoopedEffectHandle, Dim[2]], last_head=+Array[int, Dim[2]])
+        )
         with patch.object(play, "update_connector_sfx") as update, patch.object(play, "destroy_looped_sfx"):
             lib.activate_connector_sfx(K.ACTIVE_NORMAL, 2, 1, 5, 1)
             play.ConnectorSfxManager.update_parallel(manager)
