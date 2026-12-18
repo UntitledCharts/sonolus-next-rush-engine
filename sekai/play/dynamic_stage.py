@@ -13,7 +13,7 @@ from sonolus.script.archetype import (
     shared_memory,
 )
 from sonolus.script.interval import Interval, clamp
-from sonolus.script.runtime import time
+from sonolus.script.runtime import is_skip, time
 from sonolus.script.timing import beat_to_bpm, beat_to_time
 
 from sekai.lib import archetype_names
@@ -152,6 +152,7 @@ class DynamicStage(PlayArchetype):
     visual_transform: StageTransform = shared_memory()
     visual_screen_transform: StageScreenTransform = shared_memory()
     transform_revision: int = entity_memory()
+    props_ready: bool = entity_memory()
     draw_props: StageProps = entity_memory()
     props: StageSharedProps = shared_memory()
 
@@ -185,6 +186,7 @@ class DynamicStage(PlayArchetype):
         # Animated tracks are resampled before consumers run each frame.
         self.draw_props @= get_stage_props(self, target_time=0.0, right_limit=True)
         self.props @= self.draw_props.shared()
+        self.props_ready = True
 
     def spawn_order(self) -> float:
         return self.start_time
@@ -196,7 +198,16 @@ class DynamicStage(PlayArchetype):
     def update_sequential(self):
         now = time()
         sampling = not self.sampling_plan.is_static and not (self.sampling_span.start <= now < self.sampling_span.end)
-        if sampling:
+        if is_skip() or not self.props_ready:
+            # Preparation runs only once. A seek can invalidate even singleton
+            # tracks, which the normal incremental update never reads again.
+            self.event_cursors @= +StageEventCursors
+            self.sampling_span @= +Interval
+            self.transform_revision = 0
+            self.draw_props @= get_stage_props(self, target_time=now, right_limit=True)
+            self.props_ready = True
+            sampling = True
+        elif sampling:
             span = self.sampling_span
             if self.use_event_cursors:
                 update_prepared_stage_props(self.draw_props, self, self.sampling_plan, now, self.event_cursors, span)
