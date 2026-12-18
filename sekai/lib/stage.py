@@ -787,7 +787,9 @@ def get_stage_props(
     return result
 
 
-def update_prepared_stage_props(result: StageProps, stage: DynamicStageLike, plan: StageSamplingPlan, t: float):
+def update_prepared_stage_props(
+    result: StageProps, stage: DynamicStageLike, plan: StageSamplingPlan, t: float, transform_cursor: EntityRef
+):
     """Resample animated tracks in an initialized stage-owned record.
 
     Absent and singleton tracks retain their initial intrinsic values.
@@ -799,7 +801,9 @@ def update_prepared_stage_props(result: StageProps, stage: DynamicStageLike, pla
     if plan.style_dynamic:
         update_stage_style_props(result, stage.first_style_change_ref, t, right_limit=True)
     if plan.transform_dynamic:
-        update_stage_transform_props(result, stage.first_transform_change_ref, t, right_limit=True)
+        update_stage_transform_props(
+            result, stage.first_transform_change_ref, t, right_limit=True, cursor=transform_cursor
+        )
 
 
 def update_stage_mask_props(
@@ -895,10 +899,16 @@ def update_stage_style_props(
 
 
 def update_stage_transform_props(
-    result: StageProps, first_transform_change_ref: EntityRef, t: float, right_limit: bool = False, exact: bool = False
+    result: StageProps,
+    first_transform_change_ref: EntityRef,
+    t: float,
+    right_limit: bool = False,
+    exact: bool = False,
+    *,
+    cursor: EntityRef | None = None,
 ):
     transform_a_ref, transform_b_ref = query_event_list(
-        first_transform_change_ref, t, lambda e: e.time, strict=not right_limit
+        first_transform_change_ref, t, lambda e: e.time, strict=not right_limit, cursor=cursor
     )
     if transform_a_ref.index > 0:
         transform_a = get_event_as(transform_a_ref, _stage_transform_change_archetype())

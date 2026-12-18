@@ -146,6 +146,7 @@ class DynamicStage(PlayArchetype):
     sampling_plan: StageSamplingPlan = entity_data()
 
     draw_props: StageProps = entity_memory()
+    transform_cursor: EntityRef[StageTransformChange] = entity_memory()
     props: StageSharedProps = shared_memory()
 
     @callback(order=-1)
@@ -182,7 +183,7 @@ class DynamicStage(PlayArchetype):
     @callback(order=-2)
     def update_sequential(self):
         if not self.sampling_plan.is_static:
-            update_prepared_stage_props(self.draw_props, self, self.sampling_plan, time())
+            update_prepared_stage_props(self.draw_props, self, self.sampling_plan, time(), self.transform_cursor)
             self.props @= self.draw_props.shared()
         if time() >= self.end_time:
             self.despawn = True
