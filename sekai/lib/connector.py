@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from collections.abc import Callable
 from enum import IntEnum
 from math import atan2, ceil, cos, floor, inf, log, pi, sin, sqrt
@@ -43,6 +45,7 @@ from sekai.lib.layout import (
     blend_stage_transform,
     current_layout_transform,
     get_alpha,
+    identity_stage_transform,
     inverse_approach_tilt,
     iter_slot_lanes,
     layout_circular_effect,
@@ -71,7 +74,9 @@ from sekai.lib.timescale_consumer import note_visual_progress, prepare_note_traj
 
 if TYPE_CHECKING:
     from sekai.play.connector import Connector
+    from sekai.play.note import BaseNote
     from sekai.watch.connector import WatchConnector
+    from sekai.watch.note import WatchBaseNote
 
 
 type ElevationTransform = Callable[[float, float], StageTransform]
@@ -730,6 +735,12 @@ def get_connector_render_info(kind: ConnectorKind, layer: ConnectorLayer) -> Con
     return result
 
 
+def _unprojected_elevation(note: BaseNote | WatchBaseNote) -> float:
+    if note.stage_ref.index > 0:
+        return note.stage_ref.get().props.elevation + note.elevation
+    return note.elevation
+
+
 def draw_note_connector(connector: Connector | WatchConnector, visual_state: ConnectorVisualState):
     """Prepare the visible span before projecting either note onto its stage."""
     head = connector.head
@@ -738,8 +749,9 @@ def draw_note_connector(connector: Connector | WatchConnector, visual_state: Con
     segment_tail = connector.segment_tail
     if get_connector_alpha_option(connector.kind, base_kind=connector.render_info.base_kind) <= 0:
         return
-    head_note_alpha = head.visual_note_alpha
+    shared_stage_transform = connector.shared_stage_transform
     tail_note_alpha = tail.visual_note_alpha
+    head_note_alpha = tail_note_alpha if shared_stage_transform else head.visual_note_alpha
     if head_note_alpha <= 0 and tail_note_alpha <= 0:
         return
     prepare_note_trajectories(tail, connector.tail_trajectory_first, connector.tail_trajectory_second, time())
@@ -763,15 +775,19 @@ def draw_note_connector(connector: Connector | WatchConnector, visual_state: Con
 
     head_transform = +StageTransform
     tail_transform = +StageTransform
-    tail_transform @= tail.visual_stage_transform()
-    shared_stage_transform = connector.shared_stage_transform
+    head_mask = +VisualMask
+    tail_mask = tail.visual_mask
+    # Only a shared stage can discard the pivot without affecting rotation blends.
+    if shared_stage_transform and not tail.has_stage_transform():
+        tail_transform @= identity_stage_transform()
+    else:
+        tail_transform @= tail.visual_stage_transform()
     if shared_stage_transform:
         head_transform @= tail_transform
+        head_mask @= tail_mask
     else:
         head_transform @= head.visual_stage_transform()
-    head_mask = +VisualMask
-    head_mask @= head.visual_mask
-    tail_mask = tail.visual_mask
+        head_mask @= head.visual_mask
     head_alpha_frac = -1.0
     tail_alpha_frac = -1.0
     if segment_head.beat == segment_tail.beat:
@@ -842,6 +858,13 @@ def draw_note_connector(connector: Connector | WatchConnector, visual_state: Con
         tail_visual_progress=tail_visual_progress,
         tail_target_time=tail.target_time,
         tail_ease_frac=tail_ease_frac,
+        # Compare before the projection clamp. Attachments can move their parent stages independently.
+        constant_elevation=(
+            connector.ease_over_elevation
+            and not head.is_attached
+            and not tail.is_attached
+            and _unprojected_elevation(head) == _unprojected_elevation(tail)
+        ),
         segment_head_target_time=segment_head.target_time,
         segment_head_lane=segment_head.lane,
         segment_head_alpha=segment_head.segment_alpha,
@@ -898,6 +921,7 @@ def draw_connector(
     head_alpha_frac: float = -1.0,
     tail_alpha_frac: float = -1.0,
     render_info: ConnectorRenderInfo | None = None,
+    constant_elevation: bool = False,
 ):
     match presentation:
         case SegmentPresentation.DEFAULT:
@@ -1070,6 +1094,7 @@ def draw_connector(
                     constant_interp_frac=constant_interp_frac,
                     ease_over_elevation=ease_over_elevation,
                     elevation_transform=elevation_transform,
+                    constant_elevation=constant_elevation,
                     elevation_start_frac=0.0 if first_piece else split_frac,
                     elevation_end_frac=1.0 if last_piece else split_frac,
                 )
@@ -2145,6 +2170,46 @@ def elevation_connector_fracs(
         remaining_turns -= 1
 
 
+def draw_straight_connector(
+    layout: Quad,
+    visual_state: ConnectorVisualState,
+    normal_sprite: Sprite,
+    active_sprite: Sprite,
+    z_normal: ZIndexes,
+    z_active: ZIndexes,
+    start_alpha: float,
+    end_alpha: float,
+    opacity: float,
+    minimum_detail: float,
+):
+    """Subdivide straight projected edges only as much as the alpha gradient requires."""
+    if layout.bl == layout.tl and layout.br == layout.tr:
+        return
+    # Match the adaptive sampler's bisections and its limit.
+    count = 1
+    while count < minimum_detail and count < 128:
+        count *= 2
+    left = +layout.bl
+    right = +layout.br
+    alpha = start_alpha
+    for i in range(1, count + 1):
+        frac = i / count
+        # Share the interior edges exactly and end on the projected tail.
+        next_left = +layout.tl
+        next_right = +layout.tr
+        if i < count:
+            next_left @= lerp(layout.bl, layout.tl, frac)
+            next_right @= lerp(layout.br, layout.tr, frac)
+        next_alpha = lerp(start_alpha, end_alpha, frac)
+        a = clamp((alpha + next_alpha) / 2 * opacity, 0, 1)
+        if a > 0:
+            quad = Quad(bl=left, br=right, tl=next_left, tr=next_right)
+            draw_connector_quad(quad, visual_state, normal_sprite, active_sprite, z_normal, z_active, a)
+        left @= next_left
+        right @= next_right
+        alpha = next_alpha
+
+
 def draw_connector_default(
     kind: ConnectorKind,
     visual_state: ConnectorVisualState,
@@ -2173,6 +2238,7 @@ def draw_connector_default(
     constant_interp_frac: float = -1.0,
     ease_over_elevation: bool = False,
     elevation_transform: ElevationTransform | None = None,
+    constant_elevation: bool = False,
     elevation_start_frac: float = 0.0,
     elevation_end_frac: float = 1.0,
     base_kind: BaseConnectorKind | None = None,
@@ -2250,11 +2316,54 @@ def draw_connector_default(
     constant_transform = has_transform and transforms_equal
     heterogeneous_endpoints = (has_transform and not constant_transform) or (mask_enabled and not same_mask_stage)
     geometry_detail = 20.0
+    alpha_range = abs(end_alpha - start_alpha) * alpha_option
+    if min(start_alpha, end_alpha) * alpha_option >= 1:
+        alpha_range = 0.0
     quality = get_connector_quality_option(kind, base_kind=base_kind)
     circular_fracs = alloc(VarArray[float, Dim[128]])
     circular_fracs.clear()
     if ease_over_elevation and quality > 0:
         assert elevation_transform is not None
+        minimum_detail = alpha_range * quality / (2 * CONNECTOR_ALPHA_ERROR)
+        if (
+            ease_type == EaseType.LINEAR
+            and start_visual_progress == end_visual_progress
+            and not mask_enabled
+            and start_size > 0
+            and end_size > 0
+            and constant_elevation
+            and head_transform is not None
+            and tail_transform is not None
+            and head_transform.sr == tail_transform.sr
+        ):
+            # At fixed travel, rotation and projected height, both edges are straight.
+            layout = st_slide_connector_segment(
+                start_lane,
+                start_size,
+                start_travel,
+                end_lane,
+                end_size,
+                end_travel,
+                head_transform.to_screen_transform(),
+                tail_transform.to_screen_transform(),
+            )
+            segment_z_normal = +z_normal
+            segment_z_active = +z_active
+            segment_z_normal.z2 += head_transform.projection.elevation
+            segment_z_active.z2 += head_transform.projection.elevation
+            draw_straight_connector(
+                layout,
+                visual_state,
+                normal_sprite,
+                active_sprite,
+                segment_z_normal,
+                segment_z_active,
+                start_alpha,
+                end_alpha,
+                alpha_option * get_alpha(head_target_time),
+                minimum_detail,
+            )
+            return
         elevation_connector_fracs(
             circular_fracs,
             ease_type,
@@ -2275,9 +2384,7 @@ def draw_connector_default(
             elevation_transform,
             quality,
             constant_interp_frac,
-            0.0
-            if min(start_alpha, end_alpha) * alpha_option >= 1
-            else abs(end_alpha - start_alpha) * alpha_option * quality / (2 * CONNECTOR_ALPHA_ERROR),
+            minimum_detail,
             head_mask,
             tail_mask,
         )
@@ -2363,9 +2470,6 @@ def draw_connector_default(
     approach_cache = +ApproachCache
     approach_cache.prepare()
     path_length = inf
-    alpha_range = abs(end_alpha - start_alpha) * alpha_option
-    if min(start_alpha, end_alpha) * alpha_option >= 1:
-        alpha_range = 0.0
     alpha_detail = alpha_range / (2 * CONNECTOR_ALPHA_ERROR)
     minimum_span = max(
         ceil(geometry_detail * quality) * CONNECTOR_MIN_SEGMENT_LENGTH,
