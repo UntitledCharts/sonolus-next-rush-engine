@@ -2331,13 +2331,11 @@ def draw_straight_connector(
     step = 1 / count
     left = +layout.bl
     right = +layout.br
-    alpha = start_alpha
     first, last = visible_gradient_range(layout, count)
     if first > 0:
         frac = first * step
         left @= lerp_point(bl, tl, frac)
         right @= lerp_point(br, tr, frac)
-        alpha = lerp(start_alpha, end_alpha, frac)
     i = first
     while i < last:
         i += 1
@@ -2348,14 +2346,12 @@ def draw_straight_connector(
         if i < count:
             next_left @= lerp_point(bl, tl, frac)
             next_right @= lerp_point(br, tr, frac)
-        next_alpha = lerp(start_alpha, end_alpha, frac)
-        a = clamp((alpha + next_alpha) / 2 * opacity, 0, 1)
+        a = clamp(lerp(start_alpha, end_alpha, (i - 0.5) * step) * opacity, 0, 1)
         if a > 0:
             quad = Quad(bl=left, br=right, tl=next_left, tr=next_right)
             draw_connector_quad(quad, visual_state, normal_sprite, active_sprite, z_normal, z_active, a)
         left @= next_left
         right @= next_right
-        alpha = next_alpha
 
 
 def draw_connector_default(
