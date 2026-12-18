@@ -18,7 +18,6 @@ from sekai.lib.timescale import (
     group_visibility_end,
     group_visibility_end_before,
     group_visibility_start,
-    prepare_trajectory,
     register_group_window,
 )
 from sekai.lib.timescale_visibility import VisibilitySource, get_sources_visual_spawn_time
@@ -30,17 +29,6 @@ def register_note_group_window(note: Any, start: float, end: float) -> None:
         # Keep anchor groups active for attached notes, even if the anchors never spawn.
         register_group_window(note.attach_head_ref.get().timescale_group, start, end)
         register_group_window(note.attach_tail_ref.get().timescale_group, start, end)
-
-
-def prepare_note_trajectories(note: Any, first: TrajectoryCache, second: TrajectoryCache, now: float) -> None:
-    if note.is_attached:
-        head = note.attach_head_ref.get()
-        tail = note.attach_tail_ref.get()
-        if now < head.target_time:
-            prepare_trajectory(head.timescale_group, head.target_time, head.target_position, first, now)
-        prepare_trajectory(tail.timescale_group, tail.target_time, tail.target_position, second, now)
-    else:
-        prepare_trajectory(note.timescale_group, note.target_time, note.target_position, first, now)
 
 
 def _basic_progress(note: Any, cache: TrajectoryCache, now: float) -> float:

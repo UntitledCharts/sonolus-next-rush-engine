@@ -91,7 +91,6 @@ from sekai.lib.timescale_consumer import (
     note_visibility_end,
     note_visibility_start,
     note_visual_spawn_time,
-    prepare_note_trajectories,
     register_note_group_window,
 )
 from sekai.play import input_manager
@@ -393,7 +392,6 @@ class BaseNote(PlayArchetype):
         render_lane, render_size = self.visual_extents
         if render_size <= 0:
             return
-        prepare_note_trajectories(self, self.trajectory_first, self.trajectory_second, time())
         visual_progress = self.visual_progress
         if not DynamicLayout.progress_start <= visual_progress <= DynamicLayout.progress_cutoff:
             return

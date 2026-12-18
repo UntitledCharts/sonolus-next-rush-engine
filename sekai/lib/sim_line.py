@@ -16,7 +16,7 @@ from sekai.lib.layout import (
 from sekai.lib.options import Options
 from sekai.lib.skin import ActiveSkin
 from sekai.lib.timescale import group_hide_notes
-from sekai.lib.timescale_consumer import note_visual_progress, prepare_note_trajectories
+from sekai.lib.timescale_consumer import note_visual_progress
 
 if TYPE_CHECKING:
     from sekai.play.sim_line import SimLine
@@ -39,8 +39,6 @@ def draw_sim_line(line: SimLine | WatchSimLine):
     if left_size <= 0 or right_size <= 0:
         return
 
-    prepare_note_trajectories(left, line.left_trajectory_first, line.left_trajectory_second, time())
-    prepare_note_trajectories(right, line.right_trajectory_first, line.right_trajectory_second, time())
     left_visual_progress = note_visual_progress(left, line.left_trajectory_first, line.left_trajectory_second, time())
     right_visual_progress = note_visual_progress(
         right, line.right_trajectory_first, line.right_trajectory_second, time()

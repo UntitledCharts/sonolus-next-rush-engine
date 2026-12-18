@@ -589,10 +589,12 @@ def _scroll_width(ref: int, now: float, end_ref: int, end: float) -> float:
     return end - now + difference
 
 
-def _timescale_distance(ref: int, now: float, target: TargetPosition, hit: float) -> float:
+def _timescale_distance(
+    ref: int, now: float, target: TargetPosition, hit: float, origin: TimePosition | None = None
+) -> float:
     if ref == target.event_ref:
         return _integral(ref, now, hit)
-    return target.coordinate.difference(_coordinate(ref, now))
+    return target.coordinate.difference(_coordinate(ref, now) if origin is None else origin)
 
 
 def _distance_from(
@@ -602,17 +604,26 @@ def _distance_from(
     target: TargetPosition,
     hit: float,
     distance_limit: float = DISTANCE_LIMIT,
+    *,
+    origin: TimePosition | None = None,
 ) -> float:
     if group.has_scroll and _run(ref) != _run(target.event_ref):
-        return _mixed_run_distance(group, ref, now, target, hit, distance_limit)
+        start = TargetPosition(ref, _coordinate(ref, now) if origin is None else origin)
+        return _mixed_run_distance(group, start, now, target, hit, distance_limit)
     if ref > 0 and _marker(ref).transition_style == TransitionStyle.SCROLL:
         value = _scroll_speed(event_speed(ref, now)) * _scroll_width(ref, now, target.event_ref, hit)
     else:
-        value = _timescale_distance(ref, now, target, hit)
+        value = _timescale_distance(ref, now, target, hit, origin)
     return max(-distance_limit, min(distance_limit, value))
 
 
-def _piece_summary(ref: int, start: float, end_ref: int, end: float) -> RunSummary:
+def _boundary_position(ref: int) -> TargetPosition:
+    # Match _coordinate at the event start, including carry after storage rounding.
+    return TargetPosition(ref, _marker(ref).position.add(0.0))
+
+
+def _piece_summary(left: TargetPosition, start: float, right: TargetPosition, end: float) -> RunSummary:
+    ref, end_ref = left.event_ref, right.event_ref
     result = RunSummary(1, 0, 0)
     if ref > 0 and _marker(ref).transition_style == TransitionStyle.SCROLL:
         left_speed = _scroll_speed(event_speed(ref, start))
@@ -621,7 +632,7 @@ def _piece_summary(ref: int, start: float, end_ref: int, end: float) -> RunSumma
         result.ratio = left_speed / right_speed
         result.forward, result.backward = left_speed * width, right_speed * width
     else:
-        distance = _coordinate(end_ref, end).difference(_coordinate(ref, start))
+        distance = right.coordinate.difference(left.coordinate)
         result.forward, result.backward = distance, distance
     return result
 
@@ -642,7 +653,9 @@ def _initialize_run_index(run: int, ordinal: int) -> None:
         marker.jump = RunSummary(1, 0, 0)
         if marker.run_end > 0:
             endpoint = _marker(marker.run_end)
-            marker.jump = _piece_summary(run, marker.event_start, endpoint.index, endpoint.event_start)
+            marker.jump = _piece_summary(
+                _boundary_position(run), marker.event_start, _boundary_position(endpoint.index), endpoint.event_start
+            )
             marker.jump_width = 1
             cursor = marker.run_end
             while marker.jump_width < width and _marker(cursor).jump_end > 0:
@@ -657,43 +670,50 @@ def _initialize_run_index(run: int, ordinal: int) -> None:
 
 def _mixed_run_distance(
     group: TimescaleGroupLike,
-    ref: int,
+    start: TargetPosition,
     now: float,
     target: TargetPosition,
     hit: float,
     distance_limit: float,
 ) -> float:
+    ref, end_ref = start.event_ref, target.event_ref
     reverse = now > hit or (
-        now == hit
-        and (0 if ref == 0 else _marker(ref).ordinal)
-        > (0 if target.event_ref == 0 else _marker(target.event_ref).ordinal)
+        now == hit and (0 if ref == 0 else _marker(ref).ordinal) > (0 if end_ref == 0 else _marker(end_ref).ordinal)
     )
-    left_ref, left, right_ref, right = ref, now, target.event_ref, hit
+    # The endpoints already have integrated coordinates. Every intermediate
+    # boundary is an event start with a precomputed coordinate of its own.
+    left, right = +start, +target
+    left_time, right_time = now, hit
     if reverse:
-        left_ref, left, right_ref, right = right_ref, right, left_ref, left
-    target_run = _run(right_ref)
+        left @= target
+        right @= start
+        left_time, right_time = hit, now
+    boundary = +TargetPosition
+    target_run = _run(right.event_ref)
     total = RunSummary(1, 0, 0)
     while True:
-        current_run = _run(left_ref)
+        current_run = _run(left.event_ref)
         final = current_run == target_run
         if final:
-            boundary, end = right_ref, right
+            boundary @= right
+            end = right_time
         else:
-            if left_ref == current_run and left == _marker(left_ref).event_start:
-                marker = _marker(left_ref)
+            if left.event_ref == current_run and left_time == _marker(left.event_ref).event_start:
+                marker = _marker(left.event_ref)
                 if marker.jump_end > 0 and _marker(marker.jump_end).ordinal <= _marker(target_run).ordinal:
                     total @= total.then(marker.jump)
-                    left_ref = marker.jump_end
-                    left = _marker(left_ref).event_start
+                    left @= _boundary_position(marker.jump_end)
+                    left_time = _marker(left.event_ref).event_start
                     continue
-            boundary = group.first_ref.index if current_run < 0 else _marker(current_run).run_end
-            assert boundary > 0
-            end = _marker(boundary).event_start
-        # Share the inlined integration for the partial first and last runs.
-        total @= total.then(_piece_summary(left_ref, left, boundary, end))
+            boundary_ref = group.first_ref.index if current_run < 0 else _marker(current_run).run_end
+            assert boundary_ref > 0
+            boundary @= _boundary_position(boundary_ref)
+            end = _marker(boundary_ref).event_start
+        total @= total.then(_piece_summary(left, left_time, boundary, end))
         if final:
             break
-        left_ref, left = boundary, end
+        left @= boundary
+        left_time = end
     value = -total.backward if reverse else total.forward
     return max(-distance_limit, min(distance_limit, value))
 
@@ -778,17 +798,7 @@ def prepare_group(group: int | EntityRef, now: float) -> None:
                 entity.past_gain, entity.past_offset = gain, offset
 
 
-def prepare_trajectory(
-    group: int | EntityRef, hit: float, target: TargetPosition, cache: TrajectoryCache, now: float
-) -> None:
-    index = _group_index(group)
-    if index <= 0 or Options.disable_timescale:
-        return
-    entity = _require_group(index)
-    assert entity.time_valid
-    assert prepared_time_matches(entity.last_updated, now)
-    if cache.run_ref == entity.current_run:
-        return
+def _refresh_trajectory(entity: TimescaleGroupLike, hit: float, target: TargetPosition, cache: TrajectoryCache) -> None:
     cache.run_ref, cache.boundary_distance, cache.target_side = entity.current_run, 0, 0
     target_run = _run(target.event_ref)
     if target_run != entity.current_run:
@@ -802,7 +812,10 @@ def prepare_trajectory(
             if past
             else (entity.first_ref.index if entity.current_run < 0 else _marker(entity.current_run).run_end)
         )
-        cache.boundary_distance = _distance_from(entity, anchor, _marker(anchor).event_start, target, hit)
+        marker = _marker(anchor)
+        cache.boundary_distance = _distance_from(
+            entity, anchor, marker.event_start, target, hit, origin=_boundary_position(anchor).coordinate
+        )
 
 
 def evaluate_trajectory(
@@ -812,14 +825,16 @@ def evaluate_trajectory(
     if index <= 0 or Options.disable_timescale:
         return hit - now
     entity = _require_group(index)
-    assert cache.run_ref == entity.current_run
+    assert entity.time_valid
+    assert prepared_time_matches(entity.last_updated, now)
+    # Within one event there are no skips or run boundaries to resolve.
+    if target.event_ref == entity.current_event:
+        if entity.style == TransitionStyle.SCROLL or entity.current_constant:
+            return entity.current_speed * (hit - now)
+        return integrate_times(entity.v0, entity.v1, entity.ease, entity.event_start, entity.event_end, now, hit)
+    if cache.run_ref != entity.current_run:
+        _refresh_trajectory(entity, hit, target, cache)
     if cache.target_side == 0:
-        # No skips occur between two times in the same event, so scroll distance
-        # is the current speed multiplied by the time remaining until the hit.
-        if target.event_ref == entity.current_event:
-            if entity.style == TransitionStyle.SCROLL or entity.current_constant:
-                return entity.current_speed * (hit - now)
-            return integrate_times(entity.v0, entity.v1, entity.ease, entity.event_start, entity.event_end, now, hit)
         if entity.style == TransitionStyle.SCROLL:
             return entity.current_speed * _scroll_width(entity.current_event, now, target.event_ref, hit)
         return target.coordinate.difference(entity.coordinate)

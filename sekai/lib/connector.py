@@ -71,7 +71,7 @@ from sekai.lib.skin import (
 )
 from sekai.lib.stage import InputGeometry, InputGeometryContext, VisualMask, interpolate_visual_masks
 from sekai.lib.timescale import iter_timescale_changes_in_group_from_time
-from sekai.lib.timescale_consumer import note_visual_progress, prepare_note_trajectories
+from sekai.lib.timescale_consumer import note_visual_progress
 
 if TYPE_CHECKING:
     from sekai.play.connector import Connector
@@ -788,7 +788,6 @@ def draw_note_connector(connector: Connector | WatchConnector, visual_state: Con
     head_note_alpha = tail_note_alpha if shared_stage_transform else head.visual_note_alpha
     if head_note_alpha <= 0 and tail_note_alpha <= 0:
         return
-    prepare_note_trajectories(tail, connector.tail_trajectory_first, connector.tail_trajectory_second, time())
     tail_visual_progress = note_visual_progress(
         tail, connector.tail_trajectory_first, connector.tail_trajectory_second, time()
     )
@@ -798,7 +797,6 @@ def draw_note_connector(connector: Connector | WatchConnector, visual_state: Con
         head_frac = safe_unlerp_clamped(head.target_time, tail.target_time, time())
         head_visual_progress = 1.0 - lerp(head.visual_y_offset, tail.visual_y_offset, head_frac)
     else:
-        prepare_note_trajectories(head, connector.head_trajectory_first, connector.head_trajectory_second, time())
         head_visual_progress = note_visual_progress(
             head, connector.head_trajectory_first, connector.head_trajectory_second, time()
         )
