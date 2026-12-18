@@ -6,11 +6,9 @@ from sonolus.script.runtime import time
 from sekai.debug import DISABLE_NOTES
 from sekai.lib import archetype_names
 from sekai.lib.sim_line import draw_sim_line
-from sekai.lib.timescale import MIN_START_TIME, TrajectoryCache, group_hide_notes
+from sekai.lib.timescale import MIN_START_TIME, TrajectoryCache
 from sekai.lib.timescale_consumer import (
     note_visibility_end,
-    note_visual_progress,
-    prepare_note_trajectories,
     register_note_group_window,
     segment_visual_spawn_time,
 )
@@ -73,34 +71,7 @@ class WatchSimLine(WatchArchetype):
     def update_parallel(self):
         if time() < self.start_time:
             return
-        if group_hide_notes(self.left.timescale_group) or group_hide_notes(self.right.timescale_group):
-            return
-        left_alpha = self.left.visual_note_alpha
-        right_alpha = self.right.visual_note_alpha
-        if left_alpha <= 0 or right_alpha <= 0:
-            return
-        left_lane, left_size = self.left.visual_extents
-        right_lane, right_size = self.right.visual_extents
-        if left_size <= 0 or right_size <= 0:
-            return
-        prepare_note_trajectories(self.left, self.left_trajectory_first, self.left_trajectory_second, time())
-        prepare_note_trajectories(self.right, self.right_trajectory_first, self.right_trajectory_second, time())
-        draw_sim_line(
-            left_lane=left_lane,
-            left_visual_progress=note_visual_progress(
-                self.left, self.left_trajectory_first, self.left_trajectory_second, time()
-            ),
-            left_target_time=self.left.target_time,
-            right_lane=right_lane,
-            right_visual_progress=note_visual_progress(
-                self.right, self.right_trajectory_first, self.right_trajectory_second, time()
-            ),
-            right_target_time=self.right.target_time,
-            left_transform=self.left.visual_stage_transform().to_screen_transform(),
-            right_transform=self.right.visual_stage_transform().to_screen_transform(),
-            left_note_alpha=left_alpha,
-            right_note_alpha=right_alpha,
-        )
+        draw_sim_line(self)
 
     @property
     def left(self) -> WatchBaseNote:

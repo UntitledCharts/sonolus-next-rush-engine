@@ -1,33 +1,59 @@
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 from sonolus.script.interval import clamp, lerp, unlerp, unlerp_clamped
+from sonolus.script.runtime import time
 
 from sekai.lib.layer import get_z, layers
-from sekai.lib.layout import DynamicLayout, StageScreenTransform, approach, get_alpha, layout_sim_line
+from sekai.lib.layout import (
+    DynamicLayout,
+    approach,
+    get_alpha,
+    layout_sim_line,
+    segment_outside_progress_range,
+)
 from sekai.lib.options import Options
 from sekai.lib.skin import ActiveSkin
+from sekai.lib.timescale import group_hide_notes
+from sekai.lib.timescale_consumer import note_visual_progress, prepare_note_trajectories
+
+if TYPE_CHECKING:
+    from sekai.play.sim_line import SimLine
+    from sekai.watch.sim_line import WatchSimLine
 
 
-def draw_sim_line(
-    left_lane: float,
-    left_visual_progress: float,
-    left_target_time: float,
-    right_lane: float,
-    right_visual_progress: float,
-    right_target_time: float,
-    left_transform: StageScreenTransform,
-    right_transform: StageScreenTransform,
-    left_note_alpha: float,
-    right_note_alpha: float,
-):
+def draw_sim_line(line: SimLine | WatchSimLine):
     if not Options.sim_line_enabled:
         return
-
-    if left_visual_progress < DynamicLayout.progress_start and right_visual_progress < DynamicLayout.progress_start:
+    left = line.left
+    right = line.right
+    if group_hide_notes(left.timescale_group) or group_hide_notes(right.timescale_group):
         return
-    if left_visual_progress > DynamicLayout.progress_cutoff and right_visual_progress > DynamicLayout.progress_cutoff:
+    left_note_alpha = left.visual_note_alpha
+    right_note_alpha = right.visual_note_alpha
+    if left_note_alpha <= 0 or right_note_alpha <= 0:
+        return
+    left_lane, left_size = left.visual_extents
+    right_lane, right_size = right.visual_extents
+    if left_size <= 0 or right_size <= 0:
+        return
+
+    prepare_note_trajectories(left, line.left_trajectory_first, line.left_trajectory_second, time())
+    prepare_note_trajectories(right, line.right_trajectory_first, line.right_trajectory_second, time())
+    left_visual_progress = note_visual_progress(left, line.left_trajectory_first, line.left_trajectory_second, time())
+    right_visual_progress = note_visual_progress(
+        right, line.right_trajectory_first, line.right_trajectory_second, time()
+    )
+    if segment_outside_progress_range(left_visual_progress, right_visual_progress):
         return
     if (left_visual_progress < 1 < right_visual_progress) or (left_visual_progress > 1 > right_visual_progress):
         return
 
+    left_transform = left.visual_stage_transform().to_screen_transform()
+    right_transform = right.visual_stage_transform().to_screen_transform()
+    left_target_time = left.target_time
+    right_target_time = right.target_time
     adj_left_progress = clamp(left_visual_progress, DynamicLayout.progress_start, DynamicLayout.progress_cutoff)
     adj_right_progress = clamp(right_visual_progress, DynamicLayout.progress_start, DynamicLayout.progress_cutoff)
     if abs(left_visual_progress - right_visual_progress) > 1e-6:

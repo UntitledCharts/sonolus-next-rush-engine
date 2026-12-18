@@ -9,7 +9,6 @@ from sonolus.script.interval import Interval, lerp
 from sonolus.script.particle import ParticleHandle
 from sonolus.script.runtime import input_offset, offset_adjusted_time, time
 from sonolus.script.timing import beat_to_time
-from sonolus.script.values import alloc
 
 from sekai.debug import DISABLE_NOTES
 from sekai.lib import archetype_names
@@ -26,14 +25,11 @@ from sekai.lib.connector import (
     SlideConnectorKind,
     destroy_looped_particle,
     destroy_looped_sfx,
-    draw_connector,
     draw_connector_slot_glow_effect,
-    get_connector_alpha_frac,
-    get_connector_alpha_option,
+    draw_note_connector,
     get_connector_base_kind,
     get_connector_fractions,
     get_connector_input_leniency,
-    get_connector_interp_frac,
     get_connector_render_info,
     is_fake_active_connector,
     schedule_connector_sfx,
@@ -46,14 +42,12 @@ from sekai.lib.connector import (
 )
 from sekai.lib.ease import EaseType, is_in_step_ease, safe_unlerp_clamped
 from sekai.lib.layout import (
-    ElevationTransformPreparation,
     StageTransform,
     blend_stage_transform,
-    current_layout_transform,
 )
 from sekai.lib.note import NoteKind, draw_connector_hitbox_overlay, draw_slide_note_head
 from sekai.lib.options import Options
-from sekai.lib.stage import VisualMask, masked_note_extents_by_limits
+from sekai.lib.stage import masked_note_extents_by_limits
 from sekai.lib.streams import Streams
 from sekai.lib.timescale import (
     MIN_START_TIME,
@@ -65,8 +59,6 @@ from sekai.lib.timescale_consumer import (
     connector_visibility_end,
     connector_visibility_start,
     extend_note_chain_stage_windows,
-    note_visual_progress,
-    prepare_note_trajectories,
     register_note_group_window,
 )
 from sekai.play import input_manager, note
@@ -264,10 +256,7 @@ class Connector(PlayArchetype):
         if time() >= self.start_time:
             self.draw_hitbox()
         if time() < self.visual_active_interval.end or self.segment_head.segment_through_judge_line:
-            head = self.head
-            tail = self.tail
             segment_head = self.segment_head
-            segment_tail = self.segment_tail
             if self.active_head_ref.index > 0:
                 active_head = self.active_head
                 if self.render_info.base_kind == ConnectorKind.DAMAGE:
@@ -304,126 +293,7 @@ class Connector(PlayArchetype):
                 ):
                     return
             self.draw_fake_damage_head()
-            if get_connector_alpha_option(self.kind, base_kind=self.render_info.base_kind) <= 0:
-                return
-            head_note_alpha = head.visual_note_alpha
-            tail_note_alpha = tail.visual_note_alpha
-            if head_note_alpha <= 0 and tail_note_alpha <= 0:
-                return
-            prepare_note_trajectories(tail, self.tail_trajectory_first, self.tail_trajectory_second, time())
-            head_transform = +StageTransform
-            tail_transform = +StageTransform
-            tail_transform @= tail.visual_stage_transform()
-            shared_stage_transform = self.shared_stage_transform
-            if shared_stage_transform:
-                head_transform @= tail_transform
-            else:
-                head_transform @= head.visual_stage_transform()
-            head_mask = +VisualMask
-            head_mask @= head.visual_mask
-            tail_mask = tail.visual_mask
-            head_alpha_frac = -1.0
-            tail_alpha_frac = -1.0
-            if segment_head.beat == segment_tail.beat:
-                head_alpha_frac = get_connector_alpha_frac(head, segment_head, segment_tail)
-                tail_alpha_frac = get_connector_alpha_frac(tail, segment_head, segment_tail)
-            if time() >= head.target_time and not segment_head.segment_through_judge_line:
-                head_frac = safe_unlerp_clamped(head.target_time, tail.target_time, time())
-                head_visual_progress = 1.0 - lerp(head.visual_y_offset, tail.visual_y_offset, head_frac)
-                head_target_time = time()
-                head_note_alpha = lerp(head_note_alpha, tail_note_alpha, head_frac)
-                if head_alpha_frac >= 0:
-                    head_alpha_frac = lerp(head_alpha_frac, tail_alpha_frac, head_frac)
-                if is_in_step_ease(self.ease_type) or head_frac <= 0:
-                    head_lane = head.visual_lane
-                    head_size = head.size
-                    head_ease_frac = head.head_ease_frac
-                else:
-                    head_ease_frac = lerp(head.head_ease_frac, tail.tail_ease_frac, head_frac)
-                    head_interp_frac = get_connector_interp_frac(
-                        self.ease_type,
-                        head.head_ease_frac,
-                        tail.tail_ease_frac,
-                        head_ease_frac,
-                        head_frac,
-                    )
-                    head_lane = lerp(head.visual_lane, tail.visual_lane, head_interp_frac)
-                    head_size = lerp(head.size, tail.size, head_interp_frac)
-                    if head_mask.enabled and tail_mask.enabled:
-                        head_mask.left = lerp(head_mask.left, tail_mask.left, head_interp_frac)
-                        head_mask.right = lerp(head_mask.right, tail_mask.right, head_interp_frac)
-                    # The head has passed the judge line. Blend distinct endpoint transforms at its current position.
-                    if not shared_stage_transform:
-                        head_transform @= blend_stage_transform(head_transform, tail_transform, head_interp_frac)
-            else:
-                prepare_note_trajectories(head, self.head_trajectory_first, self.head_trajectory_second, time())
-                head_lane = head.visual_lane
-                head_size = head.size
-                head_visual_progress = note_visual_progress(
-                    head, self.head_trajectory_first, self.head_trajectory_second, time()
-                )
-                head_target_time = head.target_time
-                head_ease_frac = head.head_ease_frac
-
-            tail_ease_frac = tail.tail_ease_frac
-            if self.time_attachment_slice:
-                # Same-beat slices of time attachments use their own elevation span.
-                head_ease_frac = 0.0
-                tail_ease_frac = 1.0
-
-            elevation_preparation = alloc(ElevationTransformPreparation)
-            elevation_preparation.ready = False
-
-            def elevation_transform(interp_frac: float, elevation_frac: float) -> StageTransform:
-                if not elevation_preparation.ready:
-                    camera = current_layout_transform()
-                    elevation_preparation.projection.prepare(camera)
-                    head.prepare_elevation_transform(
-                        camera, elevation_preparation.projection, elevation_preparation.head
-                    )
-                    tail.prepare_elevation_transform(
-                        camera, elevation_preparation.projection, elevation_preparation.tail
-                    )
-                    elevation_preparation.ready = True
-                return elevation_preparation.at(interp_frac, elevation_frac)
-
-            draw_connector(
-                kind=self.kind,
-                render_info=self.render_info,
-                visual_state=visual_state,
-                ease_type=self.ease_type,
-                head_lane=head_lane,
-                head_size=head_size,
-                head_visual_progress=head_visual_progress,
-                head_target_time=head_target_time,
-                head_ease_frac=head_ease_frac,
-                tail_lane=tail.visual_lane,
-                tail_size=tail.size,
-                tail_visual_progress=note_visual_progress(
-                    tail, self.tail_trajectory_first, self.tail_trajectory_second, time()
-                ),
-                tail_target_time=tail.target_time,
-                tail_ease_frac=tail_ease_frac,
-                segment_head_target_time=segment_head.target_time,
-                segment_head_lane=segment_head.lane,
-                segment_head_alpha=segment_head.segment_alpha,
-                segment_tail_target_time=segment_tail.target_time,
-                segment_tail_alpha=segment_tail.segment_alpha,
-                layer=segment_head.segment_layer,
-                presentation=segment_head.segment_presentation,
-                bypass_tail_target_time_check=segment_head.segment_through_judge_line,
-                head_transform=head_transform,
-                tail_transform=tail_transform,
-                shared_transform=shared_stage_transform,
-                head_note_alpha=head_note_alpha,
-                tail_note_alpha=tail_note_alpha,
-                head_mask=head_mask,
-                tail_mask=tail_mask,
-                ease_over_elevation=self.ease_over_elevation,
-                elevation_transform=elevation_transform,
-                head_alpha_frac=head_alpha_frac,
-                tail_alpha_frac=tail_alpha_frac,
-            )
+            draw_note_connector(self, visual_state)
 
     def draw_fake_damage_head(self):
         if (

@@ -1207,6 +1207,13 @@ def conservative_progress_bounds() -> Interval:
     return Interval(Layout.spawn_progress_start, Layout.spawn_progress_cutoff)
 
 
+def segment_outside_progress_range(start: float, end: float) -> bool:
+    """Check both ends on the same side. Different trajectories can cross the visible range."""
+    return (start < DynamicLayout.progress_start and end < DynamicLayout.progress_start) or (
+        start > DynamicLayout.progress_cutoff and end > DynamicLayout.progress_cutoff
+    )
+
+
 def progress_to(
     to_time: float,
     now: float,
