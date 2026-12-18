@@ -43,6 +43,7 @@ from sekai.lib.layout import (
     approach,
     blend_stage_transform,
     clip_progress_to_screen,
+    conservative_progress_bounds,
     current_stage_tilt,
     get_alpha,
     identity_stage_transform,
@@ -72,8 +73,13 @@ from sekai.lib.skin import (
     get_styled_damage_connector_sprites,
 )
 from sekai.lib.stage import InputGeometry, InputGeometryContext, VisualMask, interpolate_visual_masks, stage_visual_mask
-from sekai.lib.timescale import iter_timescale_changes_in_group_from_time
-from sekai.lib.timescale_consumer import note_progress
+from sekai.lib.timescale import (
+    group_preempt_time,
+    iter_timescale_changes_in_group_from_time,
+    timescale_change_archetype,
+)
+from sekai.lib.timescale_consumer import basic_note_offset_bounds, note_progress
+from sekai.lib.timescale_visibility import SPAWN_PADDING
 
 if TYPE_CHECKING:
     from sekai.play.connector import Connector
@@ -821,6 +827,39 @@ def is_collapsed_slide(connector: Connector | WatchConnector) -> bool:
         and connector.active_head_ref.index > 0
         and connector.active_head.target_time == connector.active_tail.target_time
     )
+
+
+def trim_guide_lifetime(connector: Connector | WatchConnector):
+    """Despawn a guide once both ends are past the judge line and cannot return to the screen."""
+    # Keep the original stage and group windows. Only the guide can leave early.
+    if (
+        connector.active_head_ref.index > 0
+        or not connector.segment_head.segment_through_judge_line
+        or not is_guide_connector(connector.render_info.base_kind)
+    ):
+        return
+    head, tail = connector.head, connector.tail
+    if head.is_attached or tail.is_attached or head.timescale_group.index != tail.timescale_group.index:
+        return
+    # The distance from either hit stays linear within one constant-speed event.
+    ref = head.target_position.event_ref
+    if ref <= 0 or ref != tail.target_position.event_ref:
+        return
+    event = timescale_change_archetype().at(ref)
+    speed = event.timescale
+    if speed <= 0:
+        return
+    if event.next_ref.index > 0 and (
+        event.event_end <= connector.end_time or not is_in_step_ease(event.timescale_ease)
+    ):
+        return
+    # Progress is 1 at the hit, then grows by speed / preempt. Account for
+    # the largest stage offset and leave the usual spawn margin for rounding.
+    offset = max(0.0, basic_note_offset_bounds(head).end, basic_note_offset_bounds(tail).end)
+    distance = (conservative_progress_bounds().end - 1 + offset) * group_preempt_time(head.timescale_group)
+    end = connector.visual_active_interval.end + distance / speed + SPAWN_PADDING
+    if connector.start_time < end < connector.end_time:
+        connector.end_time = end
 
 
 def _unprojected_elevation(note: BaseNote | WatchBaseNote) -> float:

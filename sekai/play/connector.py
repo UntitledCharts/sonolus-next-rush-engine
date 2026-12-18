@@ -36,6 +36,7 @@ from sekai.lib.connector import (
     should_show_connector_hitbox,
     spawn_connector_slot_particles,
     spawn_linear_connector_trail_particle,
+    trim_guide_lifetime,
     update_circular_connector_particle,
     update_connector_sfx,
     update_linear_connector_particle,
@@ -185,6 +186,7 @@ class Connector(PlayArchetype):
         register_note_group_window(tail, spawn_time, self.end_time)
         register_group_window(self.segment_head.timescale_group, spawn_time, self.end_time)
         self.start_time = start_time
+        trim_guide_lifetime(self)
         self.scheduled_spawn_time = spawn_time
         if is_collapsed_slide(self):
             # No ribbon to draw before the first visual or input update.

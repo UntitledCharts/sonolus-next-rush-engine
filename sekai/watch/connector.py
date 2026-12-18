@@ -32,6 +32,7 @@ from sekai.lib.connector import (
     should_show_connector_hitbox,
     spawn_connector_slot_particles,
     spawn_linear_connector_trail_particle,
+    trim_guide_lifetime,
     update_circular_connector_particle,
     update_linear_connector_particle,
 )
@@ -148,6 +149,7 @@ class WatchConnector(WatchArchetype):
                 WatchSlideManager.spawn(active_head_ref=self.active_head_ref, active_tail_ref=self.active_tail_ref)
 
         self.start_time = start_time
+        trim_guide_lifetime(self)
         self.scheduled_spawn_time = self.visual_active_interval.start if is_collapsed_slide(self) else start_time
 
     def spawn_time(self) -> float:
