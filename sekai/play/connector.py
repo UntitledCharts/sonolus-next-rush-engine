@@ -23,20 +23,20 @@ from sekai.lib.connector import (
     ConnectorVisualState,
     SlideConnectorKind,
     compute_slide_input_bounds,
+    connector_notes_ready,
     destroy_looped_particle,
     destroy_looped_sfx,
     draw_connector_slot_glow_effect,
     draw_note_connector,
     get_connector_base_kind,
     get_connector_input_leniency,
-    is_collapsed_slide,
     is_fake_active_connector,
+    prepare_connector_lifetime,
     prepare_note_connector,
     schedule_connector_sfx,
     should_show_connector_hitbox,
     spawn_connector_slot_particles,
     spawn_linear_connector_trail_particle,
-    trim_guide_lifetime,
     update_circular_connector_particle,
     update_connector_sfx,
     update_linear_connector_particle,
@@ -47,18 +47,12 @@ from sekai.lib.options import Options
 from sekai.lib.slide import active_segment_transform_and_note_alpha, draw_fake_damage_head, update_visual_head
 from sekai.lib.streams import Streams
 from sekai.lib.timescale import (
-    MIN_START_TIME,
     TrajectoryCache,
     group_hide_notes,
-    register_group_window,
 )
 from sekai.lib.timescale_consumer import (
     StoppedProgress,
-    connector_approach_start,
-    connector_visibility_end,
-    connector_visibility_start,
     extend_note_chain_stage_windows,
-    register_note_group_window,
 )
 from sekai.play import input_manager, note
 
@@ -103,21 +97,9 @@ class Connector(PlayArchetype):
     def preprocess(self):
         self.start_time = inf
         self.scheduled_spawn_time = inf
-        if DISABLE_NOTES:
-            return
-        head = self.head
-        tail = self.tail
-        if not head.preprocess_done or not tail.preprocess_done:
-            return
-        if not self.segment_head.preprocess_done or not self.segment_tail.preprocess_done:
-            return
-        if self.active_head_ref.index > 0 and not self.active_head.preprocess_done:
-            return
-        if self.active_tail_ref.index > 0 and not self.active_tail.preprocess_done:
+        if DISABLE_NOTES or not connector_notes_ready(self):
             return
         prepare_note_connector(self)
-        self.visual_active_interval.start = min(head.target_time, tail.target_time)
-        self.visual_active_interval.end = max(head.target_time, tail.target_time)
         self.input_active_interval = self.visual_active_interval + input_offset()
         self.end_time = max(self.visual_active_interval.end, self.input_active_interval.end)
         if self.segment_head.segment_through_judge_line:
@@ -156,48 +138,10 @@ class Connector(PlayArchetype):
                 case _:
                     assert_never(base_kind)
 
-        start_time = min(
-            self.visual_active_interval.start,
-            self.input_active_interval.start,
-            connector_approach_start(head, tail),
-        )
-        if self.active_head_ref.index <= 0:
-            self.end_time = connector_visibility_end(
-                head, tail, self.segment_head.timescale_group, self.end_time, start_time
-            )
-            start_time = connector_visibility_start(
-                head, tail, self.segment_head.timescale_group, start_time, self.end_time
-            )
-            if start_time >= self.end_time or self.end_time <= MIN_START_TIME:
-                return
-
-        spawn_time = start_time
-        if self.active_head_ref.index > 0:
-            spawn_time = min(spawn_time, self.active_head.target_time + min(0, input_offset()))
-
-        if self.head_ref.index == self.active_head_ref.index:
-            # The manager spawned in initialize starts updating on the next frame.
-            spawn_time = min(spawn_time, head.spawn_eligibility_time, tail.spawn_eligibility_time)
-
-        head.extend_stage_windows(spawn_time - 1.0, self.end_time + 1.0)
-        tail.extend_stage_windows(spawn_time - 1.0, self.end_time + 1.0)
+        prepare_connector_lifetime(self, play_offset=input_offset())
         if self.head_ref.index == self.active_head_ref.index:
             extend_note_chain_stage_windows(
                 self.active_head, self.active_head.target_time, self.active_tail.target_time
-            )
-
-        register_note_group_window(head, spawn_time, self.end_time)
-        register_note_group_window(tail, spawn_time, self.end_time)
-        register_group_window(self.segment_head.timescale_group, spawn_time, self.end_time)
-        self.start_time = start_time
-        trim_guide_lifetime(self)
-        self.scheduled_spawn_time = spawn_time
-        if is_collapsed_slide(self):
-            # No ribbon to draw before the first visual or input update.
-            self.scheduled_spawn_time = min(
-                self.visual_active_interval.start,
-                self.input_active_interval.start,
-                self.active_head.target_time + min(0, input_offset()),
             )
 
     def initialize(self):

@@ -22,17 +22,17 @@ from sekai.lib.connector import (
     ConnectorVisualState,
     SlideConnectorKind,
     compute_slide_input_bounds,
+    connector_notes_ready,
     destroy_looped_particle,
     draw_connector_slot_glow_effect,
     draw_note_connector,
     get_connector_base_kind,
-    is_collapsed_slide,
+    prepare_connector_lifetime,
     prepare_note_connector,
     schedule_connector_sfx,
     should_show_connector_hitbox,
     spawn_connector_slot_particles,
     spawn_linear_connector_trail_particle,
-    trim_guide_lifetime,
     update_circular_connector_particle,
     update_linear_connector_particle,
 )
@@ -42,18 +42,12 @@ from sekai.lib.options import Options
 from sekai.lib.slide import active_segment_transform_and_note_alpha, draw_fake_damage_head, update_visual_head
 from sekai.lib.streams import Streams
 from sekai.lib.timescale import (
-    MIN_START_TIME,
     TrajectoryCache,
     group_hide_notes,
-    register_group_window,
 )
 from sekai.lib.timescale_consumer import (
     StoppedProgress,
-    connector_approach_start,
-    connector_visibility_end,
-    connector_visibility_start,
     extend_note_chain_stage_windows,
-    register_note_group_window,
 )
 from sekai.watch import note
 
@@ -99,58 +93,20 @@ class WatchConnector(WatchArchetype):
     def preprocess(self):
         self.start_time = inf
         self.scheduled_spawn_time = inf
-        if DISABLE_NOTES:
-            return
-        head = self.head
-        tail = self.tail
-        # A connector can be visible even when its endpoint notes are hidden.
-        if not head.preprocess_done or not tail.preprocess_done:
-            return
-        if not self.segment_head.preprocess_done or not self.segment_tail.preprocess_done:
-            return
-        if self.active_head_ref.index > 0 and not self.active_head.preprocess_done:
-            return
-        if self.active_tail_ref.index > 0 and not self.active_tail.preprocess_done:
+        if DISABLE_NOTES or not connector_notes_ready(self):
             return
         prepare_note_connector(self)
-        self.visual_active_interval.start = min(head.target_time, tail.target_time)
-        self.visual_active_interval.end = max(head.target_time, tail.target_time)
         self.end_time = self.visual_active_interval.end
         if self.segment_head.segment_through_judge_line:
             self.end_time += CONNECTOR_THROUGH_JUDGE_LINE_DESPAWN_DELAY
         self.schedule_sfx()
 
-        start_time = min(
-            self.visual_active_interval.start,
-            connector_approach_start(head, tail),
-        )
-        # Hidden active sections still provide slide-head ownership and hitboxes.
-        if self.active_head_ref.index <= 0:
-            self.end_time = connector_visibility_end(
-                head, tail, self.segment_head.timescale_group, self.end_time, start_time
-            )
-            start_time = connector_visibility_start(
-                head, tail, self.segment_head.timescale_group, start_time, self.end_time
-            )
-            if start_time >= self.end_time or self.end_time <= MIN_START_TIME:
-                return
-
-        head.extend_stage_windows(start_time - 1.0, self.end_time + 1.0)
-        tail.extend_stage_windows(start_time - 1.0, self.end_time + 1.0)
-
-        register_note_group_window(head, start_time, self.end_time)
-        register_note_group_window(tail, start_time, self.end_time)
-        register_group_window(self.segment_head.timescale_group, start_time, self.end_time)
-
+        prepare_connector_lifetime(self)
         if self.head_ref.index == self.active_head_ref.index:
             manager_end = slide_manager_end_time(self.active_tail)
             extend_note_chain_stage_windows(self.active_head, self.active_head.target_time, manager_end)
             if self.active_head.target_time < manager_end:
                 WatchSlideManager.spawn(active_head_ref=self.active_head_ref, active_tail_ref=self.active_tail_ref)
-
-        self.start_time = start_time
-        trim_guide_lifetime(self)
-        self.scheduled_spawn_time = self.visual_active_interval.start if is_collapsed_slide(self) else start_time
 
     def spawn_time(self) -> float:
         if DISABLE_NOTES:

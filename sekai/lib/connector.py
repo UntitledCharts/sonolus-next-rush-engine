@@ -74,11 +74,20 @@ from sekai.lib.skin import (
 )
 from sekai.lib.stage import InputGeometry, InputGeometryContext, VisualMask, interpolate_visual_masks, stage_visual_mask
 from sekai.lib.timescale import (
+    MIN_START_TIME,
     group_preempt_time,
     iter_timescale_changes_in_group_from_time,
+    register_group_window,
     timescale_change_archetype,
 )
-from sekai.lib.timescale_consumer import basic_note_offset_bounds, note_progress
+from sekai.lib.timescale_consumer import (
+    basic_note_offset_bounds,
+    connector_approach_start,
+    connector_visibility_end,
+    connector_visibility_start,
+    note_progress,
+    register_note_group_window,
+)
 from sekai.lib.timescale_visibility import SPAWN_PADDING
 
 if TYPE_CHECKING:
@@ -790,9 +799,23 @@ def get_connector_render_info(kind: ConnectorKind, layer: ConnectorLayer) -> Con
     return result
 
 
+def connector_notes_ready(connector: Connector | WatchConnector) -> bool:
+    # The endpoint notes may be hidden even when the connector is visible.
+    return (
+        connector.head.preprocess_done
+        and connector.tail.preprocess_done
+        and connector.segment_head.preprocess_done
+        and connector.segment_tail.preprocess_done
+        and (connector.active_head_ref.index <= 0 or connector.active_head.preprocess_done)
+        and (connector.active_tail_ref.index <= 0 or connector.active_tail.preprocess_done)
+    )
+
+
 def prepare_note_connector(connector: Connector | WatchConnector):
     head, tail = connector.head, connector.tail
     segment_head, segment_tail = connector.segment_head, connector.segment_tail
+    connector.visual_active_interval.start = min(head.target_time, tail.target_time)
+    connector.visual_active_interval.end = max(head.target_time, tail.target_time)
     connector.ease_over_elevation = head.beat == tail.beat
     connector.time_attachment_slice = connector.ease_over_elevation and (
         head.has_time_attachment or tail.has_time_attachment
@@ -819,6 +842,40 @@ def prepare_note_connector(connector: Connector | WatchConnector):
             connector.stopped_progress.prepare(head, tail)
 
 
+def prepare_connector_lifetime(connector: Connector | WatchConnector, *, play_offset: float | None = None):
+    head, tail = connector.head, connector.tail
+    group = connector.segment_head.timescale_group
+    active_start = connector.visual_active_interval.start
+    if play_offset is not None:
+        active_start += min(0, play_offset)
+    start = min(active_start, connector_approach_start(head, tail))
+    # Hidden active sections still provide slide-head ownership and hitboxes.
+    if connector.active_head_ref.index <= 0:
+        connector.end_time = connector_visibility_end(head, tail, group, connector.end_time, start)
+        start = connector_visibility_start(head, tail, group, start, connector.end_time)
+        if start >= connector.end_time or connector.end_time <= MIN_START_TIME:
+            return
+
+    spawn = start
+    if play_offset is not None and connector.active_head_ref.index > 0:
+        active_start = min(active_start, connector.active_head.target_time + min(0, play_offset))
+        spawn = min(spawn, active_start)
+        if connector.head_ref.index == connector.active_head_ref.index:
+            # The manager spawned in initialize starts updating on the next frame.
+            spawn = min(spawn, head.spawn_eligibility_time, tail.spawn_eligibility_time)
+
+    head.extend_stage_windows(spawn - 1.0, connector.end_time + 1.0)
+    tail.extend_stage_windows(spawn - 1.0, connector.end_time + 1.0)
+    register_note_group_window(head, spawn, connector.end_time)
+    register_note_group_window(tail, spawn, connector.end_time)
+    register_group_window(group, spawn, connector.end_time)
+
+    # Keep the stage and group windows even if the ribbon can skip updates.
+    connector.start_time = start
+    trim_guide_lifetime(connector)
+    connector.scheduled_spawn_time = active_start if is_collapsed_slide(connector) else spawn
+
+
 def is_collapsed_slide(connector: Connector | WatchConnector) -> bool:
     # A zero-length segment can still own a longer slide and its effects.
     return (
@@ -831,7 +888,6 @@ def is_collapsed_slide(connector: Connector | WatchConnector) -> bool:
 
 def trim_guide_lifetime(connector: Connector | WatchConnector):
     """Despawn a guide once both ends are past the judge line and cannot return to the screen."""
-    # Keep the original stage and group windows. Only the guide can leave early.
     if (
         connector.active_head_ref.index > 0
         or not connector.segment_head.segment_through_judge_line
