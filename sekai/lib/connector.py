@@ -36,7 +36,6 @@ from sekai.lib.effect import Effects
 from sekai.lib.layer import Layer, ZIndexes, get_z, layers
 from sekai.lib.layout import (
     IDENTITY_STAGE_SCREEN_TRANSFORM,
-    ApproachCache,
     DynamicLayout,
     ElevationTransformPreparation,
     StageScreenTransform,
@@ -1838,8 +1837,6 @@ def circular_connector_fracs(
 ) -> None:
     """Approximate circular curves using their rendered screen edges."""
     result.clear()
-    approach_cache = +ApproachCache
-    approach_cache.prepare()
 
     def interp_at(frac: float) -> float:
         return safe_unlerp(
@@ -1858,10 +1855,10 @@ def circular_connector_fracs(
     # Depth-first traversal through depth 16 needs at most 17 pending spans.
     pending = +Array[CircularConnectorSpan, Dim[17]]
     first = 0.0
-    first_travel = approach_cache.at(start_progress)
+    first_travel = approach(start_progress)
     first_left, first_right = edges_at(first_travel, interp_at(0.0))
-    last_travel = approach_cache.at(end_progress)
-    middle_travel = approach_cache.at(lerp(start_progress, end_progress, 0.5))
+    last_travel = approach(end_progress)
+    middle_travel = approach(lerp(start_progress, end_progress, 0.5))
     pending.set_unchecked(
         0,
         CircularConnectorSpan(
@@ -1893,7 +1890,7 @@ def circular_connector_fracs(
         right_middle_interp = 0.0
         for sample in Array(0.25, 0.75):
             frac = lerp(first, last, sample)
-            travel = approach_cache.at(lerp(start_progress, end_progress, frac))
+            travel = approach(lerp(start_progress, end_progress, frac))
             interp = interp_at(frac)
             left, right = edges_at(travel, interp)
             error_squared = max(
@@ -2045,13 +2042,10 @@ def elevation_connector_fracs(
     constant_progress = start_visual_progress == end_visual_progress
     fixed_width = 0.0
     fixed_y = 0.0
-    approach_cache = +ApproachCache
     if constant_progress:
         travel = approach(start_visual_progress)
         fixed_width = tilt_width_factor(travel) * DynamicLayout.w_scale
         fixed_y = travel * DynamicLayout.h_scale + DynamicLayout.t
-    else:
-        approach_cache.prepare()
 
     def edges_at(frac: float) -> ElevationConnectorSample:
         global_frac = lerp(start_frac, end_frac, frac)
@@ -2067,7 +2061,7 @@ def elevation_connector_fracs(
         width = fixed_width
         y = fixed_y
         if not constant_progress:
-            travel = approach_cache.at(lerp(start_visual_progress, end_visual_progress, frac))
+            travel = approach(lerp(start_visual_progress, end_visual_progress, frac))
             width = tilt_width_factor(travel) * DynamicLayout.w_scale
             y = travel * DynamicLayout.h_scale + DynamicLayout.t
         stage = elevation_transform.at(interp_frac, lerp(elevation_start_frac, elevation_end_frac, global_frac))
@@ -2499,8 +2493,6 @@ def draw_connector_default(
                 draw_connector_quad(layout, visual_state, normal_sprite, active_sprite, z_normal, z_active, base_a)
         return
 
-    approach_cache = +ApproachCache
-    approach_cache.prepare()
     path_length = inf
     alpha_detail = alpha_range / (2 * CONNECTOR_ALPHA_ERROR)
     minimum_span = max(
@@ -2592,7 +2584,7 @@ def draw_connector_default(
                     ease_type, head_eased, tail_eased, next_ease_frac, next_frac
                 )
             next_visual_progress = lerp(start_visual_progress, end_visual_progress, segment_frac)
-            next_travel = approach_cache.at(next_visual_progress)
+            next_travel = approach(next_visual_progress)
             next_lane = lerp(head_lane, tail_lane, next_interp_frac)
             next_size = lerp(head_size, tail_size, next_interp_frac)
             next_alpha = lerp(head_alpha, tail_alpha, next_frac)

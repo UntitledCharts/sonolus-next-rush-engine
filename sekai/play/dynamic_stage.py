@@ -15,6 +15,7 @@ from sonolus.script.archetype import (
 from sonolus.script.interval import Interval, clamp
 from sonolus.script.runtime import time
 from sonolus.script.timing import beat_to_bpm, beat_to_time
+from sonolus.script.vec import Vec2
 
 from sekai.lib import archetype_names
 from sekai.lib.baseevent import BaseEvent, init_event_list
@@ -71,6 +72,7 @@ class CameraChange(PlayArchetype, BaseEvent):
     next_ref: EntityRef[CameraChange] = imported(name="next")
 
     time: float = entity_data()
+    zoom_target: Vec2 = entity_data()
 
     @callback(order=-4)
     def preprocess(self):

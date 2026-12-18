@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from enum import IntEnum
 from math import atan, ceil, cos, floor, log, pi, sin
-from typing import Protocol, Self, assert_never, cast
+from typing import Any, Protocol, Self, assert_never, cast
 
 from sonolus.script.archetype import EntityRef, get_archetype_by_name
 from sonolus.script.debug import is_static_false, is_static_true
@@ -86,6 +86,7 @@ class Layout:
     field_w: float
     field_h: float
     approach_start: float
+    spawn_depth: float
     default_preempt: float
     cover_depth: float
     cutoff_depth: float
@@ -97,12 +98,15 @@ class Layout:
 
 @level_memory
 class DynamicLayout:
+    camera_cursor: EntityRef[Any]
     t: float
     w_scale: float
     h_scale: float
     x_translate: float
     rotate: float
     stage_tilt: float
+    slice_start: float
+    slice_spawn: float
     size_zoom: float
     note_h: float
     scaled_note_h: float
@@ -747,12 +751,14 @@ def init_layout():
         candidate = inverse_approach_untilted(target_travel)
         Layout.approach_start = clamp(candidate, 0, 0.99)
 
-    # Preempt time is fixed for the level; compute it once.
+    # Camera tilt can change each frame, but the depth at spawn stays fixed.
+    Layout.spawn_depth = approach_curve_base(Layout.approach_start)
     Layout.default_preempt = preempt_time()
 
     bg = background()
     if is_play() or is_watch():
-        background_zoom = background_camera_zoom(bg)
+        max_rotation = prepare_camera_track()
+        background_zoom = background_camera_zoom(bg, max_rotation)
     else:
         background_zoom = 1.0
     Layout.initial_background = bg.scale_centered(Vec2(background_zoom, background_zoom))
@@ -774,6 +780,7 @@ class CameraChangeLike(Protocol):
     zoom_target_lane: float
     zoom_target_y: float
     zoom_vertical_align: ZoomVerticalAlign
+    zoom_target: Vec2
     rotate: float
     stage_tilt: float
     ease: EaseType
@@ -802,7 +809,8 @@ def _initialization_archetype() -> type[InitializationLike]:
     return cast(type[InitializationLike], get_archetype_by_name(archetype_names.INITIALIZATION))
 
 
-def max_camera_abs_rotation() -> float:
+def prepare_camera_track() -> float:
+    """Project authored zoom targets once after layout setup and bound camera rotation."""
     result = 0.0
     first_camera_ref = _initialization_archetype().at(0).first_camera_ref
     if first_camera_ref.index <= 0:
@@ -811,6 +819,13 @@ def max_camera_abs_rotation() -> float:
     ref = +first_camera_ref
     while ref.index > 0:
         camera = get_event_as(ref, camera_archetype)
+        camera.zoom_target @= camera_zoom_target_at(
+            camera.lane,
+            max(CAMERA_MIN_SIZE, camera.size),
+            camera.zoom_target_lane,
+            camera.zoom_target_y,
+            camera.stage_tilt,
+        )
         result = max(result, abs(camera.rotate))
         if camera.next_ref.index > 0:
             lower, upper = eased_range(
@@ -821,7 +836,7 @@ def max_camera_abs_rotation() -> float:
     return result
 
 
-def background_camera_zoom(bg: QuadLike) -> float:
+def background_camera_zoom(bg: QuadLike, max_rotation: float) -> float:
     first_camera_ref = _initialization_archetype().at(0).first_camera_ref
     if first_camera_ref.index <= 0:
         return 1.0
@@ -830,7 +845,7 @@ def background_camera_zoom(bg: QuadLike) -> float:
     bw = abs(bg.br.x - bg.bl.x) / 2
     bh = abs(bg.tl.y - bg.bl.y) / 2
 
-    theta = min(max_camera_abs_rotation(), pi / 2)
+    theta = min(max_rotation, pi / 2)
     diag = (a * a + b * b) ** 0.5
     cover_x = diag if theta >= atan(b / a) else a * cos(theta) + b * sin(theta)
     cover_y = diag if theta >= atan(a / b) else a * sin(theta) + b * cos(theta)
@@ -845,7 +860,9 @@ def background_camera_zoom(bg: QuadLike) -> float:
     return max((cover_x + margin_x) / bw, (cover_y + margin_y) / bh, 1.0)
 
 
-def get_camera_info(target_time: float | None = None, right_limit: bool = False, exact: bool = False) -> CameraInfo:
+def get_camera_info(
+    target_time: float | None = None, right_limit: bool = False, exact: bool = False, *, cursor: EntityRef | None = None
+) -> CameraInfo:
     result = +CameraInfo
     first_camera_ref = _initialization_archetype().at(0).first_camera_ref
     if first_camera_ref.index <= 0:
@@ -861,72 +878,44 @@ def get_camera_info(target_time: float | None = None, right_limit: bool = False,
         )
         return result
     t = time() if target_time is None else target_time
-    camera_a_ref, camera_b_ref = query_event_list(first_camera_ref, t, lambda e: e.time, strict=not right_limit)
+    camera_a_ref, camera_b_ref = query_event_list(
+        first_camera_ref, t, lambda e: e.time, strict=not right_limit, cursor=cursor
+    )
+    # Outside the keyframe range, use the nearest endpoint without interpolation.
+    if camera_a_ref.index <= 0:
+        camera_a_ref.index = camera_b_ref.index
+        camera_b_ref.index = 0
     camera_archetype = _camera_change_archetype()
-    if camera_a_ref.index > 0:
-        camera_a = get_event_as(camera_a_ref, camera_archetype)
-        size_a = max(CAMERA_MIN_SIZE, camera_a.size)
-        if camera_b_ref.index > 0:
-            camera_b = get_event_as(camera_b_ref, camera_archetype)
-            size_b = max(CAMERA_MIN_SIZE, camera_b.size)
-            p = event_progress(camera_a.ease, t, camera_a.time, camera_b.time, right_limit, exact)
-            ta = camera_zoom_target_at(
-                camera_a.lane, size_a, camera_a.zoom_target_lane, camera_a.zoom_target_y, camera_a.stage_tilt
-            )
-            tb = camera_zoom_target_at(
-                camera_b.lane, size_b, camera_b.zoom_target_lane, camera_b.zoom_target_y, camera_b.stage_tilt
-            )
-            aa = camera_zoom_anchor(camera_a.zoom_vertical_align)
-            ab = camera_zoom_anchor(camera_b.zoom_vertical_align)
-            result @= CameraInfo(
-                lane=lerp(camera_a.lane, camera_b.lane, p),
-                size=max(CAMERA_MIN_SIZE, lerp(camera_a.size, camera_b.size, p)),
-                zoom=max(CAMERA_MIN_ZOOM, lerp(camera_a.zoom, camera_b.zoom, p)),
-                zoom_target_lane=lerp(camera_a.zoom_target_lane, camera_b.zoom_target_lane, p),
-                zoom_target=Vec2(lerp(ta.x, tb.x, p), lerp(ta.y, tb.y, p)),
-                zoom_anchor=Vec2(lerp(aa.x, ab.x, p), lerp(aa.y, ab.y, p)),
-                rotate=lerp(camera_a.rotate, camera_b.rotate, p),
-                stage_tilt=lerp(camera_a.stage_tilt, camera_b.stage_tilt, p),
-            )
-            return result
-        result @= CameraInfo(
-            lane=camera_a.lane,
-            size=size_a,
-            zoom=camera_a.zoom,
-            zoom_target_lane=camera_a.zoom_target_lane,
-            zoom_target=camera_zoom_target_at(
-                camera_a.lane, size_a, camera_a.zoom_target_lane, camera_a.zoom_target_y, camera_a.stage_tilt
-            ),
-            zoom_anchor=camera_zoom_anchor(camera_a.zoom_vertical_align),
-            rotate=camera_a.rotate,
-            stage_tilt=camera_a.stage_tilt,
-        )
-        return result
+    camera_a = get_event_as(camera_a_ref, camera_archetype)
+    size_a = max(CAMERA_MIN_SIZE, camera_a.size)
+    # Preview displays lane-space targets and does not initialize a playfield.
+    ta = camera_a.zoom_target if is_play() or is_watch() else Vec2(0, 0)
+    aa = camera_zoom_anchor(camera_a.zoom_vertical_align)
     if camera_b_ref.index > 0:
         camera_b = get_event_as(camera_b_ref, camera_archetype)
-        size_b = max(CAMERA_MIN_SIZE, camera_b.size)
+        p = event_progress(camera_a.ease, t, camera_a.time, camera_b.time, right_limit, exact)
+        tb = camera_b.zoom_target if is_play() or is_watch() else Vec2(0, 0)
+        ab = camera_zoom_anchor(camera_b.zoom_vertical_align)
         result @= CameraInfo(
-            lane=camera_b.lane,
-            size=size_b,
-            zoom=camera_b.zoom,
-            zoom_target_lane=camera_b.zoom_target_lane,
-            zoom_target=camera_zoom_target_at(
-                camera_b.lane, size_b, camera_b.zoom_target_lane, camera_b.zoom_target_y, camera_b.stage_tilt
-            ),
-            zoom_anchor=camera_zoom_anchor(camera_b.zoom_vertical_align),
-            rotate=camera_b.rotate,
-            stage_tilt=camera_b.stage_tilt,
+            lane=lerp(camera_a.lane, camera_b.lane, p),
+            size=max(CAMERA_MIN_SIZE, lerp(camera_a.size, camera_b.size, p)),
+            zoom=max(CAMERA_MIN_ZOOM, lerp(camera_a.zoom, camera_b.zoom, p)),
+            zoom_target_lane=lerp(camera_a.zoom_target_lane, camera_b.zoom_target_lane, p),
+            zoom_target=Vec2(lerp(ta.x, tb.x, p), lerp(ta.y, tb.y, p)),
+            zoom_anchor=Vec2(lerp(aa.x, ab.x, p), lerp(aa.y, ab.y, p)),
+            rotate=lerp(camera_a.rotate, camera_b.rotate, p),
+            stage_tilt=lerp(camera_a.stage_tilt, camera_b.stage_tilt, p),
         )
         return result
     result @= CameraInfo(
-        lane=0.0,
-        size=6.0,
-        zoom=1.0,
-        zoom_target_lane=0.0,
-        zoom_target=Vec2(0.0, 0.0),
-        zoom_anchor=Vec2(0.0, 0.0),
-        rotate=0.0,
-        stage_tilt=1.0,
+        lane=camera_a.lane,
+        size=size_a,
+        zoom=camera_a.zoom,
+        zoom_target_lane=camera_a.zoom_target_lane,
+        zoom_target=ta,
+        zoom_anchor=aa,
+        rotate=camera_a.rotate,
+        stage_tilt=camera_a.stage_tilt,
     )
     return result
 
@@ -944,10 +933,16 @@ def test_aspect_active() -> bool:
     return Options.test_aspect_ratio and (is_watch() or (is_play() and Options.allow_debug_options_in_play_mode))
 
 
+def update_layout():
+    # Static charts keep the layout set during preprocessing.
+    if LevelConfig.dynamic_stages:
+        refresh_layout()
+
+
 def refresh_layout():
     camera = +CameraInfo
     if is_play() or is_watch():
-        camera @= get_camera_info(right_limit=True)
+        camera @= get_camera_info(right_limit=True, cursor=DynamicLayout.camera_cursor)
     else:
         camera @= CameraInfo(
             lane=0.0,
@@ -969,6 +964,12 @@ def refresh_layout():
     DynamicLayout.stage_tilt = base.stage_tilt
     DynamicLayout.size_zoom = base.size_zoom
     tilt = current_stage_tilt()
+
+    # All current-frame projections use the same approach slice.
+    if 0.0 < tilt < 1.0:
+        DynamicLayout.slice_start, DynamicLayout.slice_spawn = approach_slice_window(
+            max(tilt, APPROACH_TILT_LERP_MIN), Layout.spawn_depth
+        )
 
     DynamicLayout.width_offset = (1 - tilt) * STAGE_WIDTH_MID
     DynamicLayout.safe_lane_t = (1e-4 - DynamicLayout.width_offset) / max(tilt, 1e-6)
@@ -1096,7 +1097,7 @@ def inverse_approach_slice(travel: float, tilt: float, spawn_depth: float) -> fl
 def approach_at_tilt(progress: float, tilt: float) -> float:
     if tilt >= 1.0:
         return approach_curve_base(lerp(Layout.approach_start, 1.0, progress))
-    spawn_depth = approach_curve_base(Layout.approach_start)
+    spawn_depth = Layout.spawn_depth
     if tilt <= 0.0:
         return lerp(spawn_depth, 1.0, progress)
     if tilt < APPROACH_TILT_LERP_MIN:
@@ -1107,37 +1108,17 @@ def approach_at_tilt(progress: float, tilt: float) -> float:
 
 
 def approach(progress: float) -> float:
-    return approach_at_tilt(progress, current_stage_tilt())
-
-
-class ApproachCache(Record):
-    """Approach setup shared by samples within one draw, while the camera is fixed."""
-
-    spawn_depth: float
-    slice_start: float
-    slice_spawn: float
-
-    def prepare(self):
-        tilt = current_stage_tilt()
-        if tilt < 1.0:
-            self.spawn_depth = approach_curve_base(Layout.approach_start)
-            if tilt > 0.0:
-                self.slice_start, self.slice_spawn = approach_slice_window(
-                    max(tilt, APPROACH_TILT_LERP_MIN), self.spawn_depth
-                )
-
-    def at(self, progress: float) -> float:
-        tilt = current_stage_tilt()
-        if tilt >= 1.0:
-            return approach_curve_base(lerp(Layout.approach_start, 1.0, progress))
-        if tilt <= 0.0:
-            return lerp(self.spawn_depth, 1.0, progress)
-        travel = approach_curve_base(lerp(self.slice_start, 1.0, progress))
-        sliced = remap(self.slice_spawn, 1.0, self.spawn_depth, 1.0, travel)
-        if tilt < APPROACH_TILT_LERP_MIN:
-            linear = lerp(self.spawn_depth, 1.0, progress)
-            return lerp(linear, sliced, tilt / APPROACH_TILT_LERP_MIN)
-        return sliced
+    tilt = current_stage_tilt()
+    if tilt >= 1.0:
+        return approach_curve_base(lerp(Layout.approach_start, 1.0, progress))
+    if tilt <= 0.0:
+        return lerp(Layout.spawn_depth, 1.0, progress)
+    travel = approach_curve_base(lerp(DynamicLayout.slice_start, 1.0, progress))
+    sliced = remap(DynamicLayout.slice_spawn, 1.0, Layout.spawn_depth, 1.0, travel)
+    if tilt < APPROACH_TILT_LERP_MIN:
+        linear = lerp(Layout.spawn_depth, 1.0, progress)
+        return lerp(linear, sliced, tilt / APPROACH_TILT_LERP_MIN)
+    return sliced
 
 
 def inverse_approach_untilted(approach_value: float) -> float:
@@ -1151,7 +1132,7 @@ def inverse_approach_tilt(approach_value: float) -> float:
 def inverse_approach_at_tilt(approach_value: float, tilt: float) -> float:
     if tilt >= 1.0:
         return inverse_approach_untilted(approach_value)
-    spawn_depth = approach_curve_base(Layout.approach_start)
+    spawn_depth = Layout.spawn_depth
     if tilt < APPROACH_TILT_LERP_MIN:
         lo = -8.0
         hi = 8.0
@@ -1181,7 +1162,7 @@ def _compute_conservative_progress_bounds() -> Interval:
                 changing_tilt = True
             ref.index = camera.next_ref.index
     if changing_tilt:
-        spawn_depth = approach_curve_base(Layout.approach_start)
+        spawn_depth = Layout.spawn_depth
         if stage_cover_amount():
             # The cover hides notes before the approach starts.
             lower = 0.0
