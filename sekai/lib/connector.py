@@ -2025,6 +2025,8 @@ def elevation_connector_fracs(
     start_frac: float,
     end_frac: float,
     elevation_transform: ElevationTransformPreparation,
+    fixed_stage: bool,
+    fixed_transform: StageScreenTransform,
     quality: float,
     constant_interp_frac: float,
     minimum_detail: float = 0.0,
@@ -2065,8 +2067,16 @@ def elevation_connector_fracs(
             travel = approach(lerp(start_visual_progress, end_visual_progress, frac))
             width = tilt_width_factor(travel) * DynamicLayout.w_scale
             y = travel * DynamicLayout.h_scale + DynamicLayout.t
-        stage = elevation_transform.at(interp_frac, lerp(elevation_start_frac, elevation_end_frac, global_frac))
-        transform = stage.to_screen_transform()
+        # With a shared stage and elevation only travel and lane geometry can change.
+        transform = alloc(StageScreenTransform)
+        if fixed_stage:
+            transform @= fixed_transform
+            # Only differences in rotation affect subdivision.
+            rotation = 0.0
+        else:
+            stage = elevation_transform.at(interp_frac, lerp(elevation_start_frac, elevation_end_frac, global_frac))
+            transform @= stage.to_screen_transform()
+            rotation = stage.sr
         raw_left = transform.apply(
             Vec2((lane - size) * width + DynamicLayout.x_translate, y).rotate(-DynamicLayout.rotate)
         )
@@ -2089,7 +2099,7 @@ def elevation_connector_fracs(
         else:
             left @= raw_left
             right @= raw_right
-        return ElevationConnectorSample(left, right, raw_left, raw_right, stage.sr)
+        return ElevationConnectorSample(left, right, raw_left, raw_right, rotation)
 
     turn_first = 0
     turn_end = 0
@@ -2451,6 +2461,8 @@ def draw_connector_default(
     elevation_transform = prepare_elevation() if prepare_elevation is not None else None
     if ease_over_elevation and quality > 0:
         assert elevation_transform is not None
+        if not has_transform:
+            fixed_transform @= IDENTITY_STAGE_SCREEN_TRANSFORM
         elevation_connector_fracs(
             circular_fracs,
             ease_type,
@@ -2469,6 +2481,8 @@ def draw_connector_default(
             start_frac,
             end_frac,
             elevation_transform,
+            shared_transform and not mask_enabled,
+            fixed_transform,
             quality,
             constant_interp_frac,
             minimum_detail,
@@ -2587,7 +2601,7 @@ def draw_connector_default(
     last_interp_frac = start_interp_frac
     last_elevation_frac = lerp(elevation_start_frac, elevation_end_frac, start_frac)
     render_cache = ConnectorRenderCache.new()
-    fixed_stage = not ease_over_elevation and transforms_equal and not mask_enabled
+    fixed_stage = transforms_equal and not mask_enabled
     fixed_z_normal = +z_normal
     fixed_z_active = +z_active
     if has_transform:
