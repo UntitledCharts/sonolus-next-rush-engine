@@ -2276,19 +2276,27 @@ def draw_connector_default(
         return
     start_frac = safe_unlerp_clamped(head_visual_progress, tail_visual_progress, start_visual_progress, 0.0)
     end_frac = safe_unlerp_clamped(head_visual_progress, tail_visual_progress, end_visual_progress, 1.0)
-    start_ease_frac = lerp(head_ease_frac, tail_ease_frac, start_frac)
-    end_ease_frac = lerp(head_ease_frac, tail_ease_frac, end_frac)
-    head_eased = connector_endpoint_ease(ease_type, head_ease_frac)
-    tail_eased = connector_endpoint_ease(ease_type, tail_ease_frac)
-    start_interp_frac = constant_interp_frac
-    end_interp_frac = constant_interp_frac
-    if constant_interp_frac < 0:
-        start_interp_frac = get_connector_interp_frac_from_eased_endpoints(
-            ease_type, head_eased, tail_eased, start_ease_frac, start_frac
-        )
-        end_interp_frac = get_connector_interp_frac_from_eased_endpoints(
-            ease_type, head_eased, tail_eased, end_ease_frac, end_frac
-        )
+    # Steps use a constant fraction. On a full curve, easing already gives the normalized position.
+    full_ease = constant_interp_frac < 0 and head_ease_frac == 0 and tail_ease_frac == 1
+    if full_ease:
+        start_ease_frac, end_ease_frac = start_frac, end_frac
+        head_eased, tail_eased = 0.0, 1.0
+        start_interp_frac = ease(ease_type, start_frac)
+        end_interp_frac = ease(ease_type, end_frac)
+    else:
+        start_ease_frac = lerp(head_ease_frac, tail_ease_frac, start_frac)
+        end_ease_frac = lerp(head_ease_frac, tail_ease_frac, end_frac)
+        head_eased = connector_endpoint_ease(ease_type, head_ease_frac)
+        tail_eased = connector_endpoint_ease(ease_type, tail_ease_frac)
+        start_interp_frac = constant_interp_frac
+        end_interp_frac = constant_interp_frac
+        if constant_interp_frac < 0:
+            start_interp_frac = get_connector_interp_frac_from_eased_endpoints(
+                ease_type, head_eased, tail_eased, start_ease_frac, start_frac
+            )
+            end_interp_frac = get_connector_interp_frac_from_eased_endpoints(
+                ease_type, head_eased, tail_eased, end_ease_frac, end_frac
+            )
     start_travel = approach(start_visual_progress)
     end_travel = approach(end_visual_progress)
     start_lane = lerp(head_lane, tail_lane, start_interp_frac)
@@ -2599,9 +2607,11 @@ def draw_connector_default(
                 segment_frac = circular_fracs[piece_segment - 1]
             next_frac = lerp(start_frac, end_frac, segment_frac)
             next_elevation_frac = lerp(elevation_start_frac, elevation_end_frac, next_frac)
-            next_ease_frac = lerp(start_ease_frac, end_ease_frac, segment_frac)
             next_interp_frac = constant_interp_frac
-            if constant_interp_frac < 0:
+            if full_ease:
+                next_interp_frac = ease(ease_type, next_frac)
+            elif constant_interp_frac < 0:
+                next_ease_frac = lerp(start_ease_frac, end_ease_frac, segment_frac)
                 next_interp_frac = get_connector_interp_frac_from_eased_endpoints(
                     ease_type, head_eased, tail_eased, next_ease_frac, next_frac
                 )
