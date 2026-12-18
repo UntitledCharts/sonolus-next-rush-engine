@@ -956,11 +956,14 @@ def play_note_hit_effects(
 
     particles = get_note_particles(kind, direction, style)
     if Options.note_effect_enabled:
-        anchor = transformed_vec_at(lane, judge_line_travel(y_offset))
+        travel = judge_line_travel(y_offset)
+        rotation = transform.billboard_rotation()
+        anchor = transformed_vec_at(lane, travel)
         if particles.linear.is_available:
-            layout = layout_linear_effect(lane, shear=0, y_offset=y_offset)
+            layout = layout_linear_effect(lane, travel)
             particles.linear.spawn(
-                transform.transform_billboard(layout, anchor), duration=0.5 / Options.effect_animation_speed
+                transform.transform_billboard(layout, anchor, rotation=rotation),
+                duration=0.5 / Options.effect_animation_speed,
             )
         if particles.circular.is_available:
             layout = layout_circular_effect(lane, w=1.75, h=1.05, y_offset=y_offset)
@@ -977,18 +980,21 @@ def play_note_hit_effects(
                     assert_never(direction)
             layout = layout_rotated_linear_effect(lane, shear=shear, y_offset=y_offset)
             particles.directional.spawn(
-                transform.transform_billboard(layout, anchor), duration=0.32 / Options.effect_animation_speed
+                transform.transform_billboard(layout, anchor, rotation=rotation),
+                duration=0.32 / Options.effect_animation_speed,
             )
         if particles.tick.is_available:
             layout = layout_tick_effect(lane, y_offset=y_offset)
             particles.tick.spawn(
-                transform.transform_billboard(layout, anchor), duration=0.6 / Options.effect_animation_speed
+                transform.transform_billboard(layout, anchor, rotation=rotation),
+                duration=0.6 / Options.effect_animation_speed,
             )
         if particles.slot_linear.is_available:
             for slot_lane in iter_slot_lanes(lane, size, pivot_lane=pivot_lane, half_offset=half_offset):
-                layout = layout_linear_effect(slot_lane, shear=0, y_offset=y_offset)
+                layout = layout_linear_effect(slot_lane, travel)
                 particles.slot_linear.spawn(
-                    transform.transform_billboard(layout, anchor), duration=0.5 / Options.effect_animation_speed
+                    transform.transform_billboard(layout, anchor, rotation=rotation),
+                    duration=0.5 / Options.effect_animation_speed,
                 )
     if Options.lane_effect_enabled and lane_particles:
         lane_y_offset = (

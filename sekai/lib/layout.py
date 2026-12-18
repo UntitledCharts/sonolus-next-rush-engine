@@ -182,7 +182,13 @@ class StageScreenTransform(Record):
             tr=self.apply(q.tr),
         )
 
-    def transform_billboard(self, q: QuadLike, anchor: Vec2) -> Quad:
+    def billboard_rotation(self) -> Vec2:
+        rotation = Vec2(self.a00 + self.a11, self.a10 - self.a01).normalize_or_zero()
+        if rotation.x == 0 and rotation.y == 0:
+            rotation @= Vec2(1, 0)
+        return rotation
+
+    def transform_billboard(self, q: QuadLike, anchor: Vec2, *, rotation: Vec2 | None = None) -> Quad:
         """Transform a decoration's anchor and rotate the decoration without changing its size."""
         if (
             is_static_true(self.a00 == 1)
@@ -193,9 +199,8 @@ class StageScreenTransform(Record):
             and is_static_false(self.a12)
         ):
             return Quad(bl=+q.bl, br=+q.br, tl=+q.tl, tr=+q.tr)
-        rotation = Vec2(self.a00 + self.a11, self.a10 - self.a01).normalize_or_zero()
-        if rotation.magnitude == 0:
-            rotation @= Vec2(1, 0)
+        if rotation is None:
+            rotation = self.billboard_rotation()
         origin = self.apply(anchor)
 
         def place(p: Vec2) -> Vec2:
@@ -1604,12 +1609,11 @@ def layout_slot_glow_effect(lane: float, size: float, height: float, y_offset: f
     )
 
 
-def layout_linear_effect(lane: float, shear: float, y_offset: float = 0.0) -> Quad:
+def layout_linear_effect(lane: float, travel: float) -> Quad:
     w = Options.note_effect_size
-    travel = judge_line_travel(y_offset)
     bl = transformed_vec_at(lane - w, travel)
     br = transformed_vec_at(lane + w, travel)
-    up = (br - bl).rotate(pi / 2) + (shear + 0.125 * lane) * (br - bl) / 2
+    up = (br - bl).rotate(pi / 2) + (0.125 * lane) * (br - bl) / 2
     return Quad(
         bl=bl,
         br=br,

@@ -2888,9 +2888,8 @@ def update_linear_connector_particle(
 ):
     if not Options.note_effect_enabled:
         return
-    layout = transform.transform_billboard(
-        layout_linear_effect(lane, shear=0, y_offset=y_offset), transformed_vec_at(lane, judge_line_travel(y_offset))
-    )
+    travel = judge_line_travel(y_offset)
+    layout = transform.transform_billboard(layout_linear_effect(lane, travel), transformed_vec_at(lane, travel))
     particle = +Particle
     if replace or handle.id == 0:
         base_kind = get_connector_base_kind(kind)
@@ -2919,9 +2918,8 @@ def spawn_linear_connector_trail_particle(
 ):
     if not Options.note_effect_enabled:
         return
-    layout = transform.transform_billboard(
-        layout_linear_effect(lane, shear=0, y_offset=y_offset), transformed_vec_at(lane, judge_line_travel(y_offset))
-    )
+    travel = judge_line_travel(y_offset)
+    layout = transform.transform_billboard(layout_linear_effect(lane, travel), transformed_vec_at(lane, travel))
     particle = +Particle
     base_kind = get_connector_base_kind(kind)
     match base_kind:
@@ -2961,10 +2959,13 @@ def spawn_connector_slot_particles(
                 particle @= get_styled_connector_particles(get_connector_style(kind), True).slot_linear
         case _:
             assert_never(base_kind)
+    travel = judge_line_travel(y_offset)
+    rotation = transform.billboard_rotation()
     for slot_lane in iter_slot_lanes(lane, size):
         layout = transform.transform_billboard(
-            layout_linear_effect(slot_lane, shear=0, y_offset=y_offset),
-            transformed_vec_at(slot_lane, judge_line_travel(y_offset)),
+            layout_linear_effect(slot_lane, travel),
+            transformed_vec_at(slot_lane, travel),
+            rotation=rotation,
         )
         particle.spawn(layout, duration=0.5 / Options.effect_animation_speed)
 
