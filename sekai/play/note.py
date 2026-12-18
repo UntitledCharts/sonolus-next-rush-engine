@@ -33,7 +33,7 @@ from sekai.lib.connector import (
     SegmentPresentation,
     compute_slide_input_bounds,
 )
-from sekai.lib.ease import EaseType, ease
+from sekai.lib.ease import EaseType
 from sekai.lib.layout import (
     DynamicLayout,
     FlickDirection,
@@ -47,8 +47,6 @@ from sekai.lib.note import (
     damage_tick_input_start_beat,
     draw_hitbox_overlay,
     draw_visual_note,
-    get_attach_frac_for_note,
-    get_attach_params,
     get_leniency,
     get_note_bucket,
     get_note_effect_kind,
@@ -62,6 +60,7 @@ from sekai.lib.note import (
     map_note_kind,
     mirror_flick_direction,
     play_note_hit_effects,
+    prepare_note_attachment,
     schedule_note_auto_sfx,
 )
 from sekai.lib.note_geometry import input_geometry, note_stage_params, visual_stage_transform
@@ -134,6 +133,9 @@ class BaseNote(PlayArchetype):
 
     trajectory_first: TrajectoryCache = entity_memory()
     trajectory_second: TrajectoryCache = entity_memory()
+    # Attachment progress is linear for elevation and time, eased for lane and size.
+    # Unattached heads use the default fraction of zero.
+    head_ease_frac: float = entity_data()
     attach_eased_frac: float = entity_data()
 
     input_interval: Interval = entity_data()
@@ -213,21 +215,7 @@ class BaseNote(PlayArchetype):
         self.active_connector_info.last_active_time = DEFAULT_BEST_TOUCH_TIME
 
         if self.is_attached:
-            attach_head = self.attach_head_ref.get()
-            attach_tail = self.attach_tail_ref.get()
-            attach_head.init_data()
-            attach_tail.init_data()
-            self.connector_ease = attach_head.connector_ease
-            self.attach_eased_frac = ease(self.connector_ease, self.head_ease_frac)
-            lane, size = get_attach_params(
-                head_lane=attach_head._basic_visual_lane_at(self.target_time),
-                head_size=attach_head.size,
-                tail_lane=attach_tail._basic_visual_lane_at(self.target_time),
-                tail_size=attach_tail.size,
-                eased_frac=self.attach_eased_frac,
-            )
-            self.lane = lane
-            self.size = size
+            prepare_note_attachment(self)
 
         end_time = max(self.target_time, self.input_interval.end) if self.is_scored else self.target_time
         natural_start_time = note_visual_spawn_time(self, end_time)
@@ -282,10 +270,10 @@ class BaseNote(PlayArchetype):
         return time() >= self.scheduled_spawn_time
 
     def update_sequential(self):
-        if self.despawn:
+        if self.despawn or not self.is_scored:
             return
 
-        if self.kind == NoteKind.HIDE_DAMAGE_TICK and self.is_scored and time() in self.input_interval:
+        if self.kind == NoteKind.HIDE_DAMAGE_TICK and time() in self.input_interval:
             self.hitbox.bounds @= self.damage_tick_input_bounds(offset_adjusted_time())
 
         if self.should_do_delayed_trigger():
@@ -294,7 +282,7 @@ class BaseNote(PlayArchetype):
             else:
                 self.judge_wrong_way(self.best_touch_time)
             return
-        if self.is_scored and time() in self.input_interval and self.captured_touch_id == 0:
+        if time() in self.input_interval and self.captured_touch_id == 0:
             if has_tap_input(self.kind):
                 NoteMemory.active_tap_input_notes.append(self.ref())
             elif has_release_input(self.kind) and (
@@ -390,13 +378,13 @@ class BaseNote(PlayArchetype):
             )
 
     def should_do_delayed_trigger(self) -> bool:
+        # Don't trigger if we never had a touch recorded.
+        if self.best_touch_time == DEFAULT_BEST_TOUCH_TIME:
+            return False
+
         # Don't trigger if the previous frame was before the target time.
         # This gives the regular touch handling a chance to trigger on time the first time we pass the target time.
         if offset_adjusted_time() - delta_time() <= self.target_time and time() < self.input_interval.end:
-            return False
-
-        # Don't trigger if we never had a touch recorded.
-        if self.best_touch_time == DEFAULT_BEST_TOUCH_TIME:
             return False
 
         # Allow another try until the perfect window ends if the best recorded touch has the wrong direction.
@@ -918,40 +906,8 @@ class BaseNote(PlayArchetype):
         return self.is_attached and self.attach_head_ref.get().beat != self.attach_tail_ref.get().beat
 
     @property
-    def head_ease_frac(self) -> float:
-        if self.is_attached:
-            head = self.attach_head_ref.get()
-            tail = self.attach_tail_ref.get()
-            return get_attach_frac_for_note(
-                head.beat,
-                tail.beat,
-                head.target_time,
-                tail.target_time,
-                self.target_time,
-                head.elevation,
-                tail.elevation,
-                self.elevation,
-            )
-        else:
-            return 0.0
-
-    @property
     def tail_ease_frac(self) -> float:
-        if self.is_attached:
-            head = self.attach_head_ref.get()
-            tail = self.attach_tail_ref.get()
-            return get_attach_frac_for_note(
-                head.beat,
-                tail.beat,
-                head.target_time,
-                tail.target_time,
-                self.target_time,
-                head.elevation,
-                tail.elevation,
-                self.elevation,
-            )
-        else:
-            return 1.0
+        return self.head_ease_frac if self.is_attached else 1.0
 
     @property
     def effective_attach_head(self) -> BaseNote:

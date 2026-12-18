@@ -43,7 +43,7 @@ from sekai.lib.connector import (
     get_connector_base_kind,
     get_connector_style,
 )
-from sekai.lib.ease import safe_unlerp_clamped
+from sekai.lib.ease import ease, safe_unlerp_clamped
 from sekai.lib.effect import EMPTY_EFFECT, SFX_DISTANCE, Effects, first_available_effect
 from sekai.lib.layer import Layer, ZIndexes, get_z, get_z_alt, layers
 from sekai.lib.layout import (
@@ -382,6 +382,35 @@ def get_attach_params(
     lane = lerp(head_lane, tail_lane, eased_frac)
     size = max(0.0, lerp(head_size, tail_size, eased_frac))
     return lane, size
+
+
+def prepare_note_attachment(note: BaseNote | WatchBaseNote):
+    """Resolve both parent notes before computing the linear and eased fractions."""
+    attach_head = note.attach_head_ref.get()
+    attach_tail = note.attach_tail_ref.get()
+    attach_head.init_data()
+    attach_tail.init_data()
+    note.connector_ease = attach_head.connector_ease
+    note.head_ease_frac = get_attach_frac_for_note(
+        attach_head.beat,
+        attach_tail.beat,
+        attach_head.target_time,
+        attach_tail.target_time,
+        note.target_time,
+        attach_head.elevation,
+        attach_tail.elevation,
+        note.elevation,
+    )
+    note.attach_eased_frac = ease(note.connector_ease, note.head_ease_frac)
+    lane, size = get_attach_params(
+        head_lane=attach_head._basic_visual_lane_at(note.target_time),
+        head_size=attach_head.size,
+        tail_lane=attach_tail._basic_visual_lane_at(note.target_time),
+        tail_size=attach_tail.size,
+        eased_frac=note.attach_eased_frac,
+    )
+    note.lane = lane
+    note.size = size
 
 
 def draw_visual_note(note: BaseNote | WatchBaseNote):

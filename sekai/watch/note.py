@@ -27,7 +27,7 @@ from sekai.lib.connector import (
     SegmentPresentation,
     compute_slide_input_bounds,
 )
-from sekai.lib.ease import EaseType, ease
+from sekai.lib.ease import EaseType
 from sekai.lib.layout import (
     FlickDirection,
     Hitbox,
@@ -41,8 +41,6 @@ from sekai.lib.note import (
     damage_tick_input_start_beat,
     draw_hitbox_overlay,
     draw_visual_note,
-    get_attach_frac_for_note,
-    get_attach_params,
     get_leniency,
     get_note_bucket,
     get_note_effect_kind,
@@ -55,6 +53,7 @@ from sekai.lib.note import (
     map_note_kind,
     mirror_flick_direction,
     play_note_hit_effects,
+    prepare_note_attachment,
     schedule_note_auto_sfx,
     schedule_note_sfx,
     schedule_note_slot_effects,
@@ -136,6 +135,9 @@ class WatchBaseNote(WatchArchetype):
 
     hitbox: Hitbox = entity_memory()
     sprite_set: NoteSpriteSet = entity_memory()
+    # Attachment progress is linear for elevation and time, eased for lane and size.
+    # Unattached heads use the default fraction of zero.
+    head_ease_frac: float = entity_data()
     attach_eased_frac: float = entity_data()
 
     end_time: float = imported()
@@ -184,21 +186,7 @@ class WatchBaseNote(WatchArchetype):
         self.result.bucket = get_note_bucket(self.kind)
 
         if self.is_attached:
-            attach_head = self.attach_head_ref.get()
-            attach_tail = self.attach_tail_ref.get()
-            attach_head.init_data()
-            attach_tail.init_data()
-            self.connector_ease = attach_head.connector_ease
-            self.attach_eased_frac = ease(self.connector_ease, self.head_ease_frac)
-            lane, size = get_attach_params(
-                head_lane=attach_head._basic_visual_lane_at(self.target_time),
-                head_size=attach_head.size,
-                tail_lane=attach_tail._basic_visual_lane_at(self.target_time),
-                tail_size=attach_tail.size,
-                eased_frac=self.attach_eased_frac,
-            )
-            self.lane = lane
-            self.size = size
+            prepare_note_attachment(self)
 
         end_time = max(self.target_time, self.despawn_time())
         natural_start_time = note_visual_spawn_time(self, end_time)
@@ -558,40 +546,8 @@ class WatchBaseNote(WatchArchetype):
         return self.is_attached and self.attach_head_ref.get().beat != self.attach_tail_ref.get().beat
 
     @property
-    def head_ease_frac(self) -> float:
-        if self.is_attached:
-            head = self.attach_head_ref.get()
-            tail = self.attach_tail_ref.get()
-            return get_attach_frac_for_note(
-                head.beat,
-                tail.beat,
-                head.target_time,
-                tail.target_time,
-                self.target_time,
-                head.elevation,
-                tail.elevation,
-                self.elevation,
-            )
-        else:
-            return 0.0
-
-    @property
     def tail_ease_frac(self) -> float:
-        if self.is_attached:
-            head = self.attach_head_ref.get()
-            tail = self.attach_tail_ref.get()
-            return get_attach_frac_for_note(
-                head.beat,
-                tail.beat,
-                head.target_time,
-                tail.target_time,
-                self.target_time,
-                head.elevation,
-                tail.elevation,
-                self.elevation,
-            )
-        else:
-            return 1.0
+        return self.head_ease_frac if self.is_attached else 1.0
 
     @property
     def effective_attach_head(self) -> WatchBaseNote:
