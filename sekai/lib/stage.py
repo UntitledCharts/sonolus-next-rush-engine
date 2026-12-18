@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from enum import IntEnum
 from math import ceil, floor, inf
 from typing import Protocol, Self, assert_never, cast
@@ -1131,6 +1132,21 @@ def get_judgment_sprites(judge_line_color: JudgeLineColor) -> JudgmentSpriteSet:
     return result
 
 
+def stage_placement(transform: StageScreenTransform) -> Callable[[Quad], Quad]:
+    """Apply the same stage mapping to every sprite, skipping identity transforms."""
+    transformed = transform != IDENTITY_STAGE_SCREEN_TRANSFORM
+
+    def place(q: Quad) -> Quad:
+        result = +Quad
+        if transformed:
+            result @= transform.transform_quad(q)
+        else:
+            result @= q
+        return result
+
+    return place
+
+
 def draw_dynamic_stage(
     lane: float,
     width: float,
@@ -1154,20 +1170,8 @@ def draw_dynamic_stage(
     lane_color = normalize_transition(lane_color)
     judge_line_color = normalize_transition(judge_line_color)
     judge_line_style = normalize_transition(judge_line_style)
-    left_border_style = normalize_transition(left_border_style)
-    right_border_style = normalize_transition(right_border_style)
-
-    def place(q: QuadLike) -> QuadLike:
-        return transform.transform_quad(q)
-
-    sprites_a = get_judgment_sprites(judge_line_color.start)
-    sprites_b = get_judgment_sprites(judge_line_color.end)
-    c = judge_line_color.progress
-    w_div_start = max(0.0, 1 - division.progress)
-    w_div_end = max(0.0, division.progress)
-
-    w_default = judge_line_style_weight(judge_line_style, JudgeLineStyle.DEFAULT)
-    w_single_line = judge_line_style_weight(judge_line_style, JudgeLineStyle.SINGLE_LINE)
+    left_layout_style = normalize_transition(left_border_style)
+    right_layout_style = normalize_transition(right_border_style)
     fw = clamp(full_width, 0, 1)
 
     if not ActiveSkin.lane_background.is_available:
@@ -1183,11 +1187,22 @@ def draw_dynamic_stage(
             y_offset,
             judge_line_style,
             fw,
-            left_border_style=left_border_style,
-            right_border_style=right_border_style,
+            left_border_style=left_layout_style,
+            right_border_style=right_layout_style,
             transform=transform,
         )
         return
+
+    place = stage_placement(transform)
+
+    sprites_a = get_judgment_sprites(judge_line_color.start)
+    sprites_b = get_judgment_sprites(judge_line_color.end)
+    c = judge_line_color.progress
+    w_div_start = max(0.0, 1 - division.progress)
+    w_div_end = max(0.0, division.progress)
+
+    w_default = judge_line_style_weight(judge_line_style, JudgeLineStyle.DEFAULT)
+    w_single_line = judge_line_style_weight(judge_line_style, JudgeLineStyle.SINGLE_LINE)
 
     travel = approach(1 - y_offset)
     nh = DynamicLayout.note_h
@@ -1219,6 +1234,19 @@ def draw_dynamic_stage(
 
     f = JUDGE_LINE_BORDER_FACTOR
 
+    # Borders and dividers share lane depths. Only their top edges widen with tilt.
+    lane_travel = approach(1.0)
+    lane_bottom = tilt_depth(DynamicLayout.stage_lane_b, lane_travel)
+    lane_top = tilt_depth(DynamicLayout.stage_lane_t, lane_travel)
+
+    def lane_strip(left: float, right: float, top_left: float, top_right: float) -> Quad:
+        return Quad(
+            bl=transformed_vec_at(left, lane_bottom),
+            br=transformed_vec_at(right, lane_bottom),
+            tl=transformed_vec_at(top_left, lane_top),
+            tr=transformed_vec_at(top_right, lane_top),
+        )
+
     def layout_lane_border(style: StageBorderStyle, edge: float, is_left: bool) -> Quad:
         border_w = border_style_width(style, 0.08, 0.04, 0.025)
         if style == StageBorderStyle.LIGHT:
@@ -1230,23 +1258,23 @@ def draw_dynamic_stage(
         else:
             left = edge
             right = edge + border_w
-        bottom = layout_stage_lane_by_edges(left, right)
-        top = layout_stage_lane_by_edges(
+        return lane_strip(
+            left,
+            right,
             tilt_widened_edge(left, edge + 8 * (left - edge)),
             tilt_widened_edge(right, edge + 8 * (right - edge)),
         )
-        return Quad(bl=bottom.bl, br=bottom.br, tl=top.tl, tr=top.tr)
 
-    left_border_layout = blend_border_layout(
-        layout_lane_border(left_border_style.start, l, True),
-        layout_lane_border(left_border_style.end, l, True),
-        left_border_style.progress,
-    )
-    right_border_layout = blend_border_layout(
-        layout_lane_border(right_border_style.start, r, False),
-        layout_lane_border(right_border_style.end, r, False),
-        right_border_style.progress,
-    )
+    def layout_border(
+        style: Transition[StageBorderStyle],
+        edge: float,
+        is_left: bool,
+        layout: Callable[[StageBorderStyle, float, bool], Quad],
+    ) -> Quad:
+        result = layout(style.start, edge, is_left)
+        if style.start != style.end:
+            result @= blend_border_layout(result, layout(style.end, edge, is_left), style.progress)
+        return result
 
     def draw_border(style: StageBorderStyle, is_left: bool, q: Quad, z: ZIndexes, a: float):
         if a <= 0 or (q.bl == q.br and q.tl == q.tr):
@@ -1276,30 +1304,29 @@ def draw_dynamic_stage(
 
         for k in range(k_start, k_end + 1):
             pos = shifted_pivot + k * division_size
-            div_layout_b = layout_stage_lane_by_edges(pos - 0.0125, pos + 0.0125)
-            div_layout_t = layout_stage_lane_by_edges(
-                tilt_widened_edge(pos - 0.0125, pos - 0.1), tilt_widened_edge(pos + 0.0125, pos + 0.1)
+            layout = lane_strip(
+                pos - 0.0125,
+                pos + 0.0125,
+                tilt_widened_edge(pos - 0.0125, pos - 0.1),
+                tilt_widened_edge(pos + 0.0125, pos + 0.1),
             )
-            ActiveSkin.lane_divider.draw(
-                place(Quad(bl=div_layout_b.bl, tl=div_layout_t.tl, tr=div_layout_t.tr, br=div_layout_b.br)),
-                z=z.tuple,
-                a=clamp(a, 0.0, 1.0),
-            )
+            ActiveSkin.lane_divider.draw(place(layout), z=z.tuple, a=clamp(a, 0.0, 1.0))
 
     thickness_scale = lerp(1.0, clamp(1 / travel, 1, 4) if travel > 0 else 4, current_stage_tilt())
     judgment_divider_size = 0.014 * thickness_scale * tilt_width_factor(travel) * DynamicLayout.w_scale
     divider_depth_b = tilt_depth(1 + nh - nh / f + 0.001, travel)
     divider_depth_t = tilt_depth(1 - nh + nh / f - 0.001, travel)
 
-    def layout_judgment_divider(lane: float, half_width: float):
-        offset = Vec2(half_width, 0).rotate(-DynamicLayout.rotate)
+    divider_offset = Vec2(judgment_divider_size, 0).rotate(-DynamicLayout.rotate)
+
+    def layout_judgment_divider(lane: float):
         b = transformed_vec_at(lane, divider_depth_b)
         t = transformed_vec_at(lane, divider_depth_t)
         return Quad(
-            bl=b - offset,
-            tl=t - offset,
-            tr=t + offset,
-            br=b + offset,
+            bl=b - divider_offset,
+            tl=t - divider_offset,
+            tr=t + divider_offset,
+            br=b + divider_offset,
         )
 
     def draw_judgment_dividers(
@@ -1313,7 +1340,7 @@ def draw_dynamic_stage(
 
         for k in range(k_start, k_end + 1):
             pos = shifted_pivot + k
-            div_layout = place(layout_judgment_divider(pos, judgment_divider_size))
+            div_layout = place(layout_judgment_divider(pos))
             edge_weight = abs(pos - lane) / width if width > 0 else 0
             center_a, edge_a = crossfade_alphas(a, edge_weight)
             sprites.judgment_center.draw(div_layout, z=z_lo.tuple, a=center_a)
@@ -1322,7 +1349,7 @@ def draw_dynamic_stage(
     def layout_judgment_border(style: StageBorderStyle, edge: float, is_left: bool) -> Quad:
         result = +Quad
         if style == StageBorderStyle.LIGHT:
-            result @= layout_judgment_divider(edge, judgment_divider_size)
+            result @= layout_judgment_divider(edge)
         else:
             border_w = max(0.0, min(1 / f / 2, width)) if style != StageBorderStyle.DISABLED else 0.0
             result @= perspective_rect(
@@ -1334,18 +1361,8 @@ def draw_dynamic_stage(
             )
         return result
 
-    left_judgment_layout = blend_border_layout(
-        layout_judgment_border(left_border_style.start, l, True),
-        layout_judgment_border(left_border_style.end, l, True),
-        left_border_style.progress,
-    )
-    right_judgment_layout = blend_border_layout(
-        layout_judgment_border(right_border_style.start, r, False),
-        layout_judgment_border(right_border_style.end, r, False),
-        right_border_style.progress,
-    )
-    left_border_style = border_sprite_transition(left_border_style)
-    right_border_style = border_sprite_transition(right_border_style)
+    left_border_style = border_sprite_transition(left_layout_style)
+    right_border_style = border_sprite_transition(right_layout_style)
 
     def draw_judgment_border(
         sprites: JudgmentSpriteSet, style: StageBorderStyle, is_left: bool, q: Quad, z: ZIndexes, a: float
@@ -1364,29 +1381,12 @@ def draw_dynamic_stage(
             case _:
                 assert_never(style)
 
-    def draw_gradient(sprites: JudgmentSpriteSet, z_grad: ZIndexes, z_edge: ZIndexes, a: float):
-        bottom_l = place(perspective_rect(l_jl, lane, 1 + nh, 1 + nh - nh / f, travel))
-        bottom_r = place(perspective_rect(r_jl, lane, 1 + nh, 1 + nh - nh / f, travel))
-        top_l = place(perspective_rect(l_jl, lane, 1 - nh, 1 - nh + nh / f, travel))
-        top_r = place(perspective_rect(r_jl, lane, 1 - nh, 1 - nh + nh / f, travel))
-        grad_a, edge_a = crossfade_alphas(a, fw)
-        if grad_a > 0:
-            sprites.judgment_gradient.draw(bottom_l, z=z_grad.tuple, a=grad_a)
-            sprites.judgment_gradient.draw(bottom_r, z=z_grad.tuple, a=grad_a)
-            sprites.judgment_gradient.draw(top_l, z=z_grad.tuple, a=grad_a)
-            sprites.judgment_gradient.draw(top_r, z=z_grad.tuple, a=grad_a)
-        if edge_a > 0:
-            sprites.judgment_edge.draw(bottom_l, z=z_edge.tuple, a=edge_a)
-            sprites.judgment_edge.draw(bottom_r, z=z_edge.tuple, a=edge_a)
-            sprites.judgment_edge.draw(top_l, z=z_edge.tuple, a=edge_a)
-            sprites.judgment_edge.draw(top_r, z=z_edge.tuple, a=edge_a)
-
     la = lane_alpha * (1 - fw)
     if la > 0:
         draw_crossfade(
             get_lane_background_sprite(lane_color.start),
             get_lane_background_sprite(lane_color.end),
-            place(layout_stage_lane_by_edges(l, r)),
+            place(lane_strip(l, r, l, r)),
             z_bg0_a,
             z_bg0_b,
             la,
@@ -1394,6 +1394,8 @@ def draw_dynamic_stage(
             LANE_BACKGROUND_ALPHA,
         )
 
+        left_border_layout = layout_border(left_layout_style, l, True, layout_lane_border)
+        right_border_layout = layout_border(right_layout_style, r, False, layout_lane_border)
         p_left = left_border_style.progress
         if left_border_style.start == left_border_style.end:
             draw_border(left_border_style.start, True, left_border_layout, z_lane0, la)
@@ -1473,14 +1475,34 @@ def draw_dynamic_stage(
                 draw_judgment_dividers(sprites_b, end_has_half_offset, pivot_lane, z_b2, z_b3, alpha_bb)
 
     if ja_bar > 0:
-        if gradient_sprites_same:
-            draw_gradient(sprites_a, z_a4, z_a4_edge, ja_bar)
-        else:
+        bottom_l = place(perspective_rect(l_jl, lane, 1 + nh, 1 + nh - nh / f, travel))
+        bottom_r = place(perspective_rect(r_jl, lane, 1 + nh, 1 + nh - nh / f, travel))
+        top_l = place(perspective_rect(l_jl, lane, 1 - nh, 1 - nh + nh / f, travel))
+        top_r = place(perspective_rect(r_jl, lane, 1 - nh, 1 - nh + nh / f, travel))
+
+        def draw_gradient(sprites: JudgmentSpriteSet, z_grad: ZIndexes, z_edge: ZIndexes, a: float):
+            grad_a, edge_a = crossfade_alphas(a, fw)
+            if grad_a > 0:
+                sprites.judgment_gradient.draw(bottom_l, z=z_grad.tuple, a=grad_a)
+                sprites.judgment_gradient.draw(bottom_r, z=z_grad.tuple, a=grad_a)
+                sprites.judgment_gradient.draw(top_l, z=z_grad.tuple, a=grad_a)
+                sprites.judgment_gradient.draw(top_r, z=z_grad.tuple, a=grad_a)
+            if edge_a > 0:
+                sprites.judgment_edge.draw(bottom_l, z=z_edge.tuple, a=edge_a)
+                sprites.judgment_edge.draw(bottom_r, z=z_edge.tuple, a=edge_a)
+                sprites.judgment_edge.draw(top_l, z=z_edge.tuple, a=edge_a)
+                sprites.judgment_edge.draw(top_r, z=z_edge.tuple, a=edge_a)
+
+        alpha_a, alpha_b = ja_bar, 0.0
+        if not gradient_sprites_same:
             alpha_a, alpha_b = crossfade_alphas(ja_bar, c)
-            draw_gradient(sprites_a, z_a4, z_a4_edge, alpha_a)
+        draw_gradient(sprites_a, z_a4, z_a4_edge, alpha_a)
+        if alpha_b > 0:
             draw_gradient(sprites_b, z_b4, z_b4_edge, alpha_b)
 
     if ja_dec > 0:
+        left_judgment_layout = layout_border(left_layout_style, l, True, layout_judgment_border)
+        right_judgment_layout = layout_border(right_layout_style, r, False, layout_judgment_border)
         if border_sprites_same:
             border_alpha_a = ja_dec
             border_alpha_b = 0.0
@@ -1548,8 +1570,7 @@ def draw_fallback_stage(
     right_border_style: Transition[StageBorderStyle] | StageBorderStyle = StageBorderStyle.DEFAULT,
     transform: StageScreenTransform,
 ):
-    def place(q: QuadLike) -> QuadLike:
-        return transform.transform_quad(q)
+    place = stage_placement(transform)
 
     judge_line_style = normalize_transition(judge_line_style)
     w_default = judge_line_style_weight(judge_line_style, JudgeLineStyle.DEFAULT)
@@ -1613,14 +1634,13 @@ def draw_fallback_stage(
 
 
 def draw_per_stage_cover(l: float, r: float, lane_alpha: float, order: int, transform: StageScreenTransform):
-    if not LevelConfig.dynamic_stages:
+    if not LevelConfig.dynamic_stages or lane_alpha <= 0:
         return
-    ca = lane_alpha
-    if ca <= 0:
+    if stage_cover_amount() <= 0 and hidden_amount() <= 0:
         return
 
-    def place(q: QuadLike) -> QuadLike:
-        return transform.transform_quad(q)
+    ca = lane_alpha
+    place = stage_placement(transform)
 
     z_cover = get_z_alt(layers.cover, order * 4, elevation=transform.elevation)
     z_line = get_z_alt(layers.cover, order * 4 + 1, elevation=transform.elevation)
