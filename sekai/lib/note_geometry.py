@@ -31,6 +31,24 @@ if TYPE_CHECKING:
     from sekai.watch.note import WatchBaseNote
 
 
+def share_stage_transform(left: BaseNote | WatchBaseNote, right: BaseNote | WatchBaseNote) -> bool:
+    return (
+        not left.is_attached
+        and not right.is_attached
+        and left.stage_ref.index == right.stage_ref.index
+        and left.elevation == right.elevation
+    )
+
+
+def share_trajectory(left: BaseNote | WatchBaseNote, right: BaseNote | WatchBaseNote) -> bool:
+    return (
+        not left.is_attached
+        and not right.is_attached
+        and left.beat == right.beat
+        and left.timescale_group.index == right.timescale_group.index
+    )
+
+
 def _basic_transform_params(
     note: BaseNote | WatchBaseNote, context: InputGeometryContext | None = None
 ) -> StageTransformParams:

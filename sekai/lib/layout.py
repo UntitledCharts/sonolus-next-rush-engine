@@ -1800,24 +1800,21 @@ def layout_sim_line(
     left_transform: StageScreenTransform,
     right_transform: StageScreenTransform,
 ) -> Quad:
-    ml = +Vec2
-    mr = +Vec2
+    left = left_transform.apply(perspective_vec(left_lane, 1, left_travel))
+    right = right_transform.apply(perspective_vec(right_lane, 1, right_travel))
     left_scale = max(0.0, left_transform.a00 * left_transform.a11 - left_transform.a01 * left_transform.a10)
     right_scale = max(0.0, right_transform.a00 * right_transform.a11 - right_transform.a01 * right_transform.a10)
+    ml, mr = +Vec2, +Vec2
     if left_lane <= right_lane:
-        ml @= left_transform.apply(perspective_vec(left_lane, 1, left_travel))
-        mr @= right_transform.apply(perspective_vec(right_lane, 1, right_travel))
-        ml_travel = left_travel
-        mr_travel = right_travel
-        ml_scale = left_scale
-        mr_scale = right_scale
+        ml @= left
+        mr @= right
+        ml_travel, mr_travel = left_travel, right_travel
+        ml_scale, mr_scale = left_scale, right_scale
     else:
-        ml @= right_transform.apply(perspective_vec(right_lane, 1, right_travel))
-        mr @= left_transform.apply(perspective_vec(left_lane, 1, left_travel))
-        ml_travel = right_travel
-        mr_travel = left_travel
-        ml_scale = right_scale
-        mr_scale = left_scale
+        ml @= right
+        mr @= left
+        ml_travel, mr_travel = right_travel, left_travel
+        ml_scale, mr_scale = right_scale, left_scale
     ort = (mr - ml).orthogonal().normalize_or_zero()
     ml_h = DynamicLayout.scaled_note_h * tilt_width_factor(ml_travel) * ml_scale
     mr_h = DynamicLayout.scaled_note_h * tilt_width_factor(mr_travel) * mr_scale

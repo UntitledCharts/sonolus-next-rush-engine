@@ -60,7 +60,7 @@ from sekai.lib.layout import (
     tilt_width_factor,
     transformed_vec_at,
 )
-from sekai.lib.note_geometry import input_geometry, prepare_connector_elevation
+from sekai.lib.note_geometry import input_geometry, prepare_connector_elevation, share_stage_transform
 from sekai.lib.note_style import NoteStyle
 from sekai.lib.options import Options
 from sekai.lib.particle import ActiveParticles, get_styled_connector_particles
@@ -788,12 +788,7 @@ def prepare_note_connector(connector: Connector | WatchConnector):
     connector.time_attachment_slice = connector.ease_over_elevation and (
         head.has_time_attachment or tail.has_time_attachment
     )
-    connector.shared_stage_transform = (
-        not head.is_attached
-        and not tail.is_attached
-        and head.stage_ref.index == tail.stage_ref.index
-        and head.elevation == tail.elevation
-    )
+    connector.shared_stage_transform = share_stage_transform(head, tail)
     connector.kind = segment_head.segment_kind
     connector.render_info = get_connector_render_info(connector.kind, segment_head.segment_layer)
     connector.ease_type = head.connector_ease

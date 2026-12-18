@@ -5,6 +5,7 @@ from sonolus.script.runtime import time
 
 from sekai.debug import DISABLE_NOTES
 from sekai.lib import archetype_names
+from sekai.lib.note_geometry import share_stage_transform, share_trajectory
 from sekai.lib.sim_line import draw_sim_line
 from sekai.lib.timescale import MIN_START_TIME, TrajectoryCache
 from sekai.lib.timescale_consumer import (
@@ -21,6 +22,8 @@ class SimLine(PlayArchetype):
     left_ref: EntityRef[BaseNote] = imported(name="left")
     right_ref: EntityRef[BaseNote] = imported(name="right")
 
+    shared_trajectory: bool = entity_data()
+    shared_stage_transform: bool = entity_data()
     left_trajectory_first: TrajectoryCache = entity_memory()
     left_trajectory_second: TrajectoryCache = entity_memory()
     right_trajectory_first: TrajectoryCache = entity_memory()
@@ -38,6 +41,8 @@ class SimLine(PlayArchetype):
             return
         if not self.left.preprocess_done or not self.right.preprocess_done:
             return
+        self.shared_trajectory = share_trajectory(self.left, self.right)
+        self.shared_stage_transform = share_stage_transform(self.left, self.right)
         # Hiding either endpoint hides the line.
         self.visibility_end_time = min(note_visibility_end(self.left), note_visibility_end(self.right))
         if self.visibility_end_time <= MIN_START_TIME:

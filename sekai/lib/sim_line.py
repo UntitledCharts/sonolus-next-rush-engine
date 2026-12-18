@@ -7,7 +7,9 @@ from sonolus.script.runtime import time
 
 from sekai.lib.layer import get_z, layers
 from sekai.lib.layout import (
+    IDENTITY_STAGE_SCREEN_TRANSFORM,
     DynamicLayout,
+    StageScreenTransform,
     approach,
     get_alpha,
     layout_sim_line,
@@ -16,7 +18,7 @@ from sekai.lib.layout import (
 from sekai.lib.options import Options
 from sekai.lib.skin import ActiveSkin
 from sekai.lib.timescale import group_hide_notes
-from sekai.lib.timescale_consumer import note_visual_progress
+from sekai.lib.timescale_consumer import note_progress
 
 if TYPE_CHECKING:
     from sekai.play.sim_line import SimLine
@@ -28,10 +30,13 @@ def draw_sim_line(line: SimLine | WatchSimLine):
         return
     left = line.left
     right = line.right
-    if group_hide_notes(left.timescale_group) or group_hide_notes(right.timescale_group):
+    shared = line.shared_stage_transform
+    if group_hide_notes(left.timescale_group) or (
+        not line.shared_trajectory and group_hide_notes(right.timescale_group)
+    ):
         return
     left_note_alpha = left.visual_note_alpha
-    right_note_alpha = right.visual_note_alpha
+    right_note_alpha = left_note_alpha if shared else right.visual_note_alpha
     if left_note_alpha <= 0 or right_note_alpha <= 0:
         return
     left_lane, left_size = left.visual_extents
@@ -39,10 +44,15 @@ def draw_sim_line(line: SimLine | WatchSimLine):
     if left_size <= 0 or right_size <= 0:
         return
 
-    left_visual_progress = note_visual_progress(left, line.left_trajectory_first, line.left_trajectory_second, time())
-    right_visual_progress = note_visual_progress(
-        right, line.right_trajectory_first, line.right_trajectory_second, time()
+    left_progress = note_progress(left, line.left_trajectory_first, line.left_trajectory_second, time())
+    right_progress = (
+        left_progress
+        if line.shared_trajectory
+        else note_progress(right, line.right_trajectory_first, line.right_trajectory_second, time())
     )
+    left_offset = left.visual_y_offset
+    left_visual_progress = left_progress - left_offset
+    right_visual_progress = right_progress - (left_offset if shared else right.visual_y_offset)
     if segment_outside_progress_range(left_visual_progress, right_visual_progress):
         return
     if (left_visual_progress < 1 < right_visual_progress) or (left_visual_progress > 1 > right_visual_progress):
@@ -74,9 +84,17 @@ def draw_sim_line(line: SimLine | WatchSimLine):
         adj_left_lane = left_lane
         adj_right_lane = right_lane
     adj_left_travel = approach(adj_left_progress)
-    adj_right_travel = approach(adj_right_progress)
-    left_transform = left.visual_stage_transform().to_screen_transform()
-    right_transform = right.visual_stage_transform().to_screen_transform()
+    adj_right_travel = adj_left_travel if adj_left_progress == adj_right_progress else approach(adj_right_progress)
+    left_transform = +StageScreenTransform
+    if not shared or left.has_stage_transform():
+        left_transform @= left.visual_stage_transform().to_screen_transform()
+    else:
+        left_transform @= IDENTITY_STAGE_SCREEN_TRANSFORM
+    right_transform = +StageScreenTransform
+    if shared:
+        right_transform @= left_transform
+    else:
+        right_transform @= right.visual_stage_transform().to_screen_transform()
     layout = layout_sim_line(
         adj_left_lane,
         adj_left_travel,
