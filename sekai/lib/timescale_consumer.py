@@ -53,14 +53,16 @@ def note_progress(note: Any, first: TrajectoryCache, second: TrajectoryCache, no
         return _basic_progress(note, first, now)
     head = note.attach_head_ref.get()
     tail = note.attach_tail_ref.get()
-    if head.beat == tail.beat:
-        # Follow elevation before judgment, then clamp to the judge line.
-        if now >= head.target_time:
-            return 1.0
-        return lerp(_basic_progress(head, first, now), _basic_progress(tail, second, now), note.head_ease_frac)
-    head_progress = _basic_progress(head, first, now) if now < head.target_time else 1.0
+    same_beat = head.beat == tail.beat
+    before_head = now < head.target_time
+    # Same-beat attachments follow elevation until judgment, then stay on the line.
+    if same_beat and not before_head:
+        return 1.0
+    head_progress = _basic_progress(head, first, now) if before_head else 1.0
     tail_progress = _basic_progress(tail, second, now)
-    head_frac = 0.0 if now < head.target_time else safe_unlerp_clamped(head.target_time, tail.target_time, now)
+    if same_beat:
+        return lerp(head_progress, tail_progress, note.head_ease_frac)
+    head_frac = 0.0 if before_head else safe_unlerp_clamped(head.target_time, tail.target_time, now)
     target_frac = safe_unlerp_clamped(head.target_time, tail.target_time, note.target_time)
     return lerp(head_progress, tail_progress, safe_unlerp_clamped(head_frac, 1.0, target_frac))
 

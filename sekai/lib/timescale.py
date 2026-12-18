@@ -242,13 +242,16 @@ def _coordinate(ref: int, now: float) -> TimePosition:
     if ref > 0:
         marker = _marker(ref)
         # Integrate from the nearer endpoint to reduce rounding near a note hit.
-        if marker.next_ref.index > 0 and now - marker.event_start > marker.event_end - now:
+        # Keep one copy of the inlined easing integral in each caller.
+        from_end = marker.next_ref.index > 0 and now - marker.event_start > marker.event_end - now
+        distance = _integral(
+            ref, now if from_end else marker.event_start, marker.event_end if from_end else now, compact=True
+        )
+        if from_end:
             following = _marker(marker.next_ref.index)
-            result @= following.position.add(-following.converted_skip).add(
-                -_integral(ref, now, marker.event_end, compact=True)
-            )
+            result @= following.position.add(-following.converted_skip).add(-distance)
         else:
-            result @= marker.position.add(_integral(ref, marker.event_start, now, compact=True))
+            result @= marker.position.add(distance)
     return result
 
 
@@ -670,23 +673,27 @@ def _mixed_run_distance(
         left_ref, left, right_ref, right = right_ref, right, left_ref, left
     target_run = _run(right_ref)
     total = RunSummary(1, 0, 0)
-    while _run(left_ref) != target_run:
+    while True:
         current_run = _run(left_ref)
-        boundary = group.first_ref.index if current_run < 0 else _marker(current_run).run_end
-        assert boundary > 0
-        part = RunSummary(1, 0, 0)
-        indexed = False
-        if left_ref == current_run and left == _marker(left_ref).event_start:
-            marker = _marker(left_ref)
-            if marker.jump_end > 0 and _marker(marker.jump_end).ordinal <= _marker(target_run).ordinal:
-                part @= marker.jump
-                boundary, indexed = marker.jump_end, True
-        if not indexed:
-            # Cross the rest of this run when no stored block fits.
-            part @= _piece_summary(left_ref, left, boundary, _marker(boundary).event_start)
-        total @= total.then(part)
-        left_ref, left = boundary, _marker(boundary).event_start
-    total @= total.then(_piece_summary(left_ref, left, right_ref, right))
+        final = current_run == target_run
+        if final:
+            boundary, end = right_ref, right
+        else:
+            if left_ref == current_run and left == _marker(left_ref).event_start:
+                marker = _marker(left_ref)
+                if marker.jump_end > 0 and _marker(marker.jump_end).ordinal <= _marker(target_run).ordinal:
+                    total @= total.then(marker.jump)
+                    left_ref = marker.jump_end
+                    left = _marker(left_ref).event_start
+                    continue
+            boundary = group.first_ref.index if current_run < 0 else _marker(current_run).run_end
+            assert boundary > 0
+            end = _marker(boundary).event_start
+        # Share the inlined integration for the partial first and last runs.
+        total @= total.then(_piece_summary(left_ref, left, boundary, end))
+        if final:
+            break
+        left_ref, left = boundary, end
     value = -total.backward if reverse else total.forward
     return max(-distance_limit, min(distance_limit, value))
 
