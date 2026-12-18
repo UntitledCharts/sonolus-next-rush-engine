@@ -47,6 +47,7 @@ from sekai.lib.timescale import (
     register_group_window,
 )
 from sekai.lib.timescale_consumer import (
+    StoppedProgress,
     connector_visibility_end,
     connector_visibility_start,
     extend_note_chain_stage_windows,
@@ -86,6 +87,7 @@ class WatchConnector(WatchArchetype):
     time_attachment_slice: bool = entity_data()
     render_info: ConnectorRenderInfo = entity_data()
 
+    stopped_progress: StoppedProgress = entity_data()
     head_trajectory_first: TrajectoryCache = entity_memory()
     head_trajectory_second: TrajectoryCache = entity_memory()
     tail_trajectory_first: TrajectoryCache = entity_memory()

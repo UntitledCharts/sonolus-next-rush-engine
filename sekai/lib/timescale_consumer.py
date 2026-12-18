@@ -8,7 +8,7 @@ from sonolus.script.interval import Interval, lerp
 from sonolus.script.record import Record
 
 from sekai.lib import archetype_names
-from sekai.lib.ease import safe_unlerp_clamped
+from sekai.lib.ease import is_in_step_ease, safe_unlerp_clamped
 from sekai.lib.stage import stage_note_visibility_end_before, stage_note_visibility_start
 from sekai.lib.timescale import (
     MIN_START_TIME,
@@ -18,9 +18,12 @@ from sekai.lib.timescale import (
     group_visibility_end,
     group_visibility_end_before,
     group_visibility_start,
+    locate_time_from,
     register_group_window,
+    timescale_change_archetype,
+    timescale_group_archetype,
 )
-from sekai.lib.timescale_visibility import VisibilitySource, get_sources_visual_spawn_time
+from sekai.lib.timescale_visibility import SPAWN_PADDING, VisibilitySource, get_sources_visual_spawn_time
 
 
 def register_note_group_window(note: Any, start: float, end: float) -> None:
@@ -29,6 +32,46 @@ def register_note_group_window(note: Any, start: float, end: float) -> None:
         # Keep anchor groups active for attached notes, even if the anchors never spawn.
         register_group_window(note.attach_head_ref.get().timescale_group, start, end)
         register_group_window(note.attach_tail_ref.get().timescale_group, start, end)
+
+
+class StoppedProgress(Record):
+    """Cache both endpoints if the guide spawns near a stop."""
+
+    event: int
+    head: float
+    tail: float
+
+    def prepare(self, head: Any, tail: Any):
+        group_index = head.timescale_group.index
+        if group_index <= 0 or group_index != tail.timescale_group.index:
+            return
+        group = timescale_group_archetype().at(group_index)
+        # Both targets must share one integrated timescale run.
+        if group.has_scroll or min(head.target_position.event_ref, tail.target_position.event_ref) <= 0:
+            return
+        # Undo early spawn padding to try the event near the first visible frame.
+        # The draw callback checks the actual event, including after Watch seeks.
+        start = min(head.spawn_eligibility_time, tail.spawn_eligibility_time) + SPAWN_PADDING
+        ref = locate_time_from(group_index, start, group.lookup_ref, use_visibility_index=True)
+        if ref <= 0:
+            return
+        event = timescale_change_archetype().at(ref)
+        if event.timescale != 0:
+            return
+        if event.next_ref.index > 0:
+            if not is_in_step_ease(event.timescale_ease):
+                return
+            # The group integrates from the nearer end. Require the same coordinate at both.
+            following = timescale_change_archetype().at(event.next_ref.index)
+            if following.converted_skip != 0 or event.position != following.position:
+                return
+        self.event = ref
+        origin = event.position.add(0.0)
+        self.head = 1.0 - head.target_position.coordinate.difference(origin) / group.effective_preempt
+        self.tail = 1.0 - tail.target_position.coordinate.difference(origin) / group.effective_preempt
+
+    def applies_to(self, note: Any) -> bool:
+        return self.event > 0 and self.event == timescale_group_archetype().at(note.timescale_group.index).current_event
 
 
 def _basic_progress(note: Any, cache: TrajectoryCache, now: float) -> float:

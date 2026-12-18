@@ -71,7 +71,7 @@ from sekai.lib.skin import (
     get_styled_active_connector_sprites,
     get_styled_damage_connector_sprites,
 )
-from sekai.lib.stage import InputGeometry, InputGeometryContext, VisualMask, interpolate_visual_masks
+from sekai.lib.stage import InputGeometry, InputGeometryContext, VisualMask, interpolate_visual_masks, stage_visual_mask
 from sekai.lib.timescale import iter_timescale_changes_in_group_from_time
 from sekai.lib.timescale_consumer import note_progress
 
@@ -809,6 +809,8 @@ def prepare_note_connector(connector: Connector | WatchConnector):
         # The authored opacity domain is fixed, even on moving stages.
         connector.render_info.head_alpha_frac = get_connector_alpha_frac(head, segment_head, segment_tail)
         connector.render_info.tail_alpha_frac = get_connector_alpha_frac(tail, segment_head, segment_tail)
+        if connector.shared_stage_transform and segment_head.segment_through_judge_line:
+            connector.stopped_progress.prepare(head, tail)
 
 
 def is_collapsed_slide(connector: Connector | WatchConnector) -> bool:
@@ -841,28 +843,34 @@ def draw_note_connector(connector: Connector | WatchConnector, visual_state: Con
         return
     tail_offset = tail.visual_y_offset
     head_offset = tail_offset if shared_stage_transform else head.visual_y_offset
-    tail_progress = note_progress(tail, connector.tail_trajectory_first, connector.tail_trajectory_second, time())
-    tail_visual_progress = tail_progress - tail_offset
-    head_passed = time() >= head.target_time and not segment_head.segment_through_judge_line
     head_frac = 0.0
-    if head_passed:
-        head_frac = safe_unlerp_clamped(head.target_time, tail.target_time, time())
-        head_visual_progress = 1.0 - lerp(head_offset, tail_offset, head_frac)
-    elif connector.shared_trajectory:
-        # Different stages can also coincide for part of their animation.
-        if (
-            head_offset == tail_offset
-            and head.elevation == tail.elevation
-            and segment_head.segment_presentation == SegmentPresentation.DEFAULT
-            and (head.stage_ref.index <= 0 or not head.stage_ref.get().props.has_transform())
-            and (tail.stage_ref.index <= 0 or not tail.stage_ref.get().props.has_transform())
-        ):
-            return
-        head_visual_progress = tail_progress - head_offset
+    if connector.stopped_progress.applies_to(tail):
+        head_passed = False
+        head_visual_progress = connector.stopped_progress.head - head_offset
+        tail_visual_progress = connector.stopped_progress.tail - tail_offset
     else:
-        head_visual_progress = (
-            note_progress(head, connector.head_trajectory_first, connector.head_trajectory_second, time()) - head_offset
-        )
+        tail_progress = note_progress(tail, connector.tail_trajectory_first, connector.tail_trajectory_second, time())
+        tail_visual_progress = tail_progress - tail_offset
+        head_passed = time() >= head.target_time and not segment_head.segment_through_judge_line
+        if head_passed:
+            head_frac = safe_unlerp_clamped(head.target_time, tail.target_time, time())
+            head_visual_progress = 1.0 - lerp(head_offset, tail_offset, head_frac)
+        elif connector.shared_trajectory:
+            # Different stages can also coincide for part of their animation.
+            if (
+                head_offset == tail_offset
+                and head.elevation == tail.elevation
+                and segment_head.segment_presentation == SegmentPresentation.DEFAULT
+                and (head.stage_ref.index <= 0 or not head.stage_ref.get().props.has_transform())
+                and (tail.stage_ref.index <= 0 or not tail.stage_ref.get().props.has_transform())
+            ):
+                return
+            head_visual_progress = tail_progress - head_offset
+        else:
+            head_visual_progress = (
+                note_progress(head, connector.head_trajectory_first, connector.head_trajectory_second, time())
+                - head_offset
+            )
     if segment_head.segment_presentation == SegmentPresentation.DEFAULT and segment_outside_progress_range(
         head_visual_progress, tail_visual_progress
     ):
@@ -894,15 +902,25 @@ def draw_note_connector(connector: Connector | WatchConnector, visual_state: Con
         ):
             return
     head_mask = +VisualMask
-    tail_mask = tail.visual_mask
+    tail_mask = +VisualMask
     if shared_stage_transform:
+        # Both notes are unattached and share the same pivot and mask.
         head_transform @= tail_transform
-        head_mask @= tail_mask
+        if tail.stage_ref.index > 0:
+            stage = tail.stage_ref.get().props
+            head_lane = stage.pivot_lane + head.rel_lane
+            tail_lane = stage.pivot_lane + tail.rel_lane
+            tail_mask @= stage_visual_mask(stage, tail.stage_ref.index)
+            head_mask @= tail_mask
+        else:
+            head_lane = head.lane
+            tail_lane = tail.lane
     else:
+        tail_mask @= tail.visual_mask
         head_transform @= head.visual_stage_transform()
         head_mask @= head.visual_mask
-    head_lane = head.visual_lane
-    tail_lane = tail.visual_lane
+        head_lane = head.visual_lane
+        tail_lane = tail.visual_lane
     head_size = head.size
     head_target_time = head.target_time
     head_ease_frac = head.head_ease_frac
