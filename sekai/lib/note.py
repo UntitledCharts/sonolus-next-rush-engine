@@ -1,7 +1,7 @@
 from collections.abc import Iterable
 from enum import IntEnum, auto
 from math import ceil
-from typing import Literal, TypeIs, assert_never, cast
+from typing import TYPE_CHECKING, Literal, TypeIs, assert_never, cast
 
 from sonolus.script.archetype import EntityRef, HapticType, PlayArchetype, WatchArchetype, get_archetype_by_name
 from sonolus.script.array import Dim
@@ -48,6 +48,7 @@ from sekai.lib.effect import EMPTY_EFFECT, SFX_DISTANCE, Effects, first_availabl
 from sekai.lib.layer import Layer, ZIndexes, get_z, get_z_alt, layers
 from sekai.lib.layout import (
     IDENTITY_STAGE_SCREEN_TRANSFORM,
+    DynamicLayout,
     FlickDirection,
     Hitbox,
     NoteStageParams,
@@ -61,12 +62,10 @@ from sekai.lib.layout import (
     layout_flick_arrow,
     layout_flick_arrow_fallback,
     layout_linear_effect,
+    layout_note_body,
+    layout_note_body_fallback,
     layout_particle_lane,
-    layout_regular_note_body,
-    layout_regular_note_body_fallback,
     layout_rotated_linear_effect,
-    layout_slim_note_body,
-    layout_slim_note_body_fallback,
     layout_tick,
     layout_tick_effect,
     preempt_time,
@@ -96,8 +95,12 @@ from sekai.lib.slot_effect import (
     draw_slot_effect,
     draw_slot_glow_effect,
 )
-from sekai.lib.timescale import group_force_note_speed
+from sekai.lib.timescale import group_force_note_speed, group_hide_notes
 from sekai.lib.timescale_visibility import VisibilitySource, get_sources_visual_spawn_time, group_index
+
+if TYPE_CHECKING:
+    from sekai.play.note import BaseNote
+    from sekai.watch.note import WatchBaseNote
 
 
 class NoteKind(IntEnum):
@@ -381,6 +384,46 @@ def get_attach_params(
     return lane, size
 
 
+def draw_visual_note(note: BaseNote | WatchBaseNote):
+    if not is_visible_note_kind(note.kind):
+        return
+    if time() < note.visual_start_time:
+        return
+    if is_head(note.kind) and time() > note.target_time:
+        return
+    if group_hide_notes(note.timescale_group):
+        return
+    if Options.disable_fake_notes and not note.is_scored:
+        return
+    note_alpha = note.visual_note_alpha
+    if note_alpha <= 0:
+        return
+    render_lane, render_size = note.visual_extents
+    if render_size <= 0:
+        return
+    visual_progress = note.visual_progress
+    if not DynamicLayout.progress_start <= visual_progress <= DynamicLayout.progress_cutoff:
+        return
+
+    def draw(transform: StageScreenTransform):
+        draw_note(
+            note.kind,
+            render_lane,
+            render_size,
+            visual_progress,
+            note.direction,
+            note.target_time,
+            transform=transform,
+            note_alpha=note_alpha,
+            sprite_set=note.sprite_set,
+        )
+
+    if note.has_stage_transform():
+        draw(note.visual_stage_transform().to_screen_transform())
+    else:
+        draw(IDENTITY_STAGE_SCREEN_TRANSFORM)
+
+
 def draw_note(
     kind: NoteKind,
     lane: float,
@@ -573,10 +616,10 @@ def get_note_sprite_set(
     kind: NoteKind, direction: FlickDirection, style: NoteStyle = NoteStyle.DEFAULT
 ) -> NoteSpriteSet:
     result = +NoteSpriteSet
-    if kind in {NoteKind.HIDE_TICK, NoteKind.HIDE_DAMAGE_TICK, NoteKind.ANCHOR}:
+    if not is_visible_note_kind(kind):
         result @= EMPTY_NOTE_SPRITE_SET
     else:
-        result @= styled_note_sprites(get_note_visual_family(cast(VisibleNoteKind, kind), direction), style)
+        result @= styled_note_sprites(get_note_visual_family(kind, direction), style)
     return result
 
 
@@ -614,6 +657,8 @@ def draw_note_body(
     transform: StageScreenTransform,
     note_alpha: float,
 ):
+    if sprites.middle.id < 0:
+        return
     a = min(get_alpha(target_time) * note_alpha, 1.0)
     z = get_z(get_note_body_layer(kind), time=target_time, lane=lane, elevation=transform.elevation)
 
@@ -621,21 +666,17 @@ def draw_note_body(
         return transform.transform_quad(q)
 
     match sprites.render_type:
-        case BodyRenderType.NORMAL:
-            left_layout, middle_layout, right_layout = layout_regular_note_body(lane, size, travel)
+        case BodyRenderType.NORMAL | BodyRenderType.SLIM:
+            left_layout, middle_layout, right_layout = layout_note_body(
+                lane, size, travel, slim=sprites.render_type == BodyRenderType.SLIM
+            )
             sprites.left.draw(place(left_layout), z=z.tuple, a=a)
             sprites.middle.draw(place(middle_layout), z=z.tuple, a=a)
             sprites.right.draw(place(right_layout), z=z.tuple, a=a)
-        case BodyRenderType.SLIM:
-            left_layout, middle_layout, right_layout = layout_slim_note_body(lane, size, travel)
-            sprites.left.draw(place(left_layout), z=z.tuple, a=a)
-            sprites.middle.draw(place(middle_layout), z=z.tuple, a=a)
-            sprites.right.draw(place(right_layout), z=z.tuple, a=a)
-        case BodyRenderType.NORMAL_FALLBACK:
-            layout = layout_regular_note_body_fallback(lane, size, travel)
-            sprites.middle.draw(place(layout), z=z.tuple, a=a)
-        case BodyRenderType.SLIM_FALLBACK:
-            layout = layout_slim_note_body_fallback(lane, size, travel)
+        case BodyRenderType.NORMAL_FALLBACK | BodyRenderType.SLIM_FALLBACK:
+            layout = layout_note_body_fallback(
+                lane, size, travel, slim=sprites.render_type == BodyRenderType.SLIM_FALLBACK
+            )
             sprites.middle.draw(place(layout), z=z.tuple, a=a)
 
 
@@ -661,6 +702,9 @@ def draw_note_arrow(
     transform: StageScreenTransform,
     note_alpha: float,
 ):
+    sprite = sprites.get_sprite(size, direction)
+    if sprite.id < 0:
+        return
     match direction:
         case _ if Options.marker_animation:
             period = 0.5
@@ -686,15 +730,15 @@ def draw_note_arrow(
             layout = transform.transform_billboard(
                 layout_flick_arrow(lane, size, direction, travel, animation_progress), anchor
             )
-            sprites.get_sprite(size, direction).draw(layout, z=z.tuple, a=a)
+            sprite.draw(layout, z=z.tuple, a=a)
         case ArrowRenderType.FALLBACK:
             layout = transform.transform_billboard(
                 layout_flick_arrow_fallback(lane, size, direction, travel, animation_progress), anchor
             )
-            sprites.get_sprite(size, direction).draw(layout, z=z.tuple, a=a)
+            sprite.draw(layout, z=z.tuple, a=a)
 
 
-def has_note_particles(kind: NoteKind) -> TypeIs[VisibleNoteKind]:
+def is_visible_note_kind(kind: NoteKind) -> TypeIs[VisibleNoteKind]:
     return kind not in {NoteKind.HIDE_TICK, NoteKind.HIDE_DAMAGE_TICK, NoteKind.ANCHOR}
 
 
@@ -702,7 +746,7 @@ def get_note_particles(
     kind: NoteKind, direction: FlickDirection, style: NoteStyle = NoteStyle.DEFAULT
 ) -> NoteParticleSet:
     result = +NoteParticleSet
-    if not has_note_particles(kind):
+    if not is_visible_note_kind(kind):
         result @= EMPTY_NOTE_PARTICLE_SET
     else:
         result @= styled_note_particles(get_note_visual_family(kind, direction), style)

@@ -35,7 +35,6 @@ from sekai.lib.connector import (
 )
 from sekai.lib.ease import EaseType, ease
 from sekai.lib.layout import (
-    IDENTITY_STAGE_SCREEN_TRANSFORM,
     DynamicLayout,
     FlickDirection,
     Hitbox,
@@ -47,7 +46,7 @@ from sekai.lib.note import (
     NoteKind,
     damage_tick_input_start_beat,
     draw_hitbox_overlay,
-    draw_note,
+    draw_visual_note,
     get_attach_frac_for_note,
     get_attach_params,
     get_leniency,
@@ -60,7 +59,6 @@ from sekai.lib.note import (
     has_tap_input,
     hitbox_draw_alpha,
     hitbox_draw_start,
-    is_head,
     map_note_kind,
     mirror_flick_direction,
     play_note_hit_effects,
@@ -83,7 +81,6 @@ from sekai.lib.stage import (
 from sekai.lib.timescale import (
     TargetPosition,
     TrajectoryCache,
-    group_hide_notes,
     locate_target,
 )
 from sekai.lib.timescale_consumer import (
@@ -378,47 +375,7 @@ class BaseNote(PlayArchetype):
             self.handle_late_miss()
             return
         self.draw_hitbox()
-        if time() < self.visual_start_time:
-            return
-        if is_head(self.kind) and time() > self.target_time:
-            return
-        if group_hide_notes(self.timescale_group):
-            return
-        if Options.disable_fake_notes and not self.is_scored:
-            return
-        note_alpha = self.visual_note_alpha
-        if note_alpha <= 0:
-            return
-        render_lane, render_size = self.visual_extents
-        if render_size <= 0:
-            return
-        visual_progress = self.visual_progress
-        if not DynamicLayout.progress_start <= visual_progress <= DynamicLayout.progress_cutoff:
-            return
-        if self.has_stage_transform():
-            draw_note(
-                self.kind,
-                render_lane,
-                render_size,
-                visual_progress,
-                self.direction,
-                self.target_time,
-                transform=self.visual_stage_transform().to_screen_transform(),
-                note_alpha=note_alpha,
-                sprite_set=self.sprite_set,
-            )
-        else:
-            draw_note(
-                self.kind,
-                render_lane,
-                render_size,
-                visual_progress,
-                self.direction,
-                self.target_time,
-                transform=IDENTITY_STAGE_SCREEN_TRANSFORM,
-                note_alpha=note_alpha,
-                sprite_set=self.sprite_set,
-            )
+        draw_visual_note(self)
 
     def draw_hitbox(self):
         if not Options.allow_debug_options_in_play_mode or not Options.show_hitboxes or not self.is_scored:

@@ -1418,40 +1418,22 @@ def layout_note_body_slices_by_edges(
     )
 
 
-def layout_regular_note_body(lane: float, size: float, travel: float) -> tuple[Quad, Quad, Quad]:
+def layout_note_body(lane: float, size: float, travel: float, *, slim: bool) -> tuple[Quad, Quad, Quad]:
     return layout_note_body_slices_by_edges(
         l=lane - size + Options.note_margin,
         r=lane + size - Options.note_margin,
         h=DynamicLayout.note_h,
-        edge_w=NOTE_EDGE_W,
+        edge_w=NOTE_SLIM_EDGE_W if slim else NOTE_EDGE_W,
         travel=travel,
     )
 
 
-def layout_regular_note_body_fallback(lane: float, size: float, travel: float) -> Quad:
+def layout_note_body_fallback(lane: float, size: float, travel: float, *, slim: bool) -> Quad:
     return layout_note_body_by_edges(
         l=lane - size + Options.note_margin,
         r=lane + size - Options.note_margin,
-        h=DynamicLayout.note_h,
-        travel=travel,
-    )
-
-
-def layout_slim_note_body(lane: float, size: float, travel: float) -> tuple[Quad, Quad, Quad]:
-    return layout_note_body_slices_by_edges(
-        l=lane - size + Options.note_margin,
-        r=lane + size - Options.note_margin,
-        h=DynamicLayout.note_h,  # Height is handled by the sprite rather than being changed here
-        edge_w=NOTE_SLIM_EDGE_W,
-        travel=travel,
-    )
-
-
-def layout_slim_note_body_fallback(lane: float, size: float, travel: float) -> Quad:
-    return layout_note_body_by_edges(
-        l=lane - size + Options.note_margin,
-        r=lane + size - Options.note_margin,
-        h=DynamicLayout.note_h / 2,  # For fallback, we need to halve the height manually engine-side
+        # Fallback sprites do not include the slim height adjustment.
+        h=DynamicLayout.note_h / 2 if slim else DynamicLayout.note_h,
         travel=travel,
     )
 

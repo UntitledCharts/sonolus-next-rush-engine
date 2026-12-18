@@ -29,8 +29,6 @@ from sekai.lib.connector import (
 )
 from sekai.lib.ease import EaseType, ease
 from sekai.lib.layout import (
-    IDENTITY_STAGE_SCREEN_TRANSFORM,
-    DynamicLayout,
     FlickDirection,
     Hitbox,
     NoteStageParams,
@@ -42,7 +40,7 @@ from sekai.lib.note import (
     NoteKind,
     damage_tick_input_start_beat,
     draw_hitbox_overlay,
-    draw_note,
+    draw_visual_note,
     get_attach_frac_for_note,
     get_attach_params,
     get_leniency,
@@ -50,11 +48,10 @@ from sekai.lib.note import (
     get_note_effect_kind,
     get_note_sprite_set,
     get_note_window,
-    has_note_particles,
     hitbox_draw_alpha,
     hitbox_draw_start,
     is_avoided_damage,
-    is_head,
+    is_visible_note_kind,
     map_note_kind,
     mirror_flick_direction,
     play_note_hit_effects,
@@ -84,7 +81,6 @@ from sekai.lib.stage import (
 from sekai.lib.timescale import (
     TargetPosition,
     TrajectoryCache,
-    group_hide_notes,
     locate_target,
 )
 from sekai.lib.timescale_consumer import (
@@ -224,8 +220,8 @@ class WatchBaseNote(WatchArchetype):
             start_time = min(start_time, input_start)
             if Options.show_hitboxes:
                 start_time = min(start_time, hitbox_draw_start(self.kind, input_start, self.target_time))
-            context = InputGeometryContext.at(self.target_time)
-            self.hitbox @= input_geometry(self, context).hitbox(context.layout, self.size, get_leniency(self.kind))
+                context = InputGeometryContext.at(self.target_time)
+                self.hitbox @= input_geometry(self, context).hitbox(context.layout, self.size, get_leniency(self.kind))
 
         if is_replay():
             self.result.bucket_value = self.accuracy * 1000
@@ -240,7 +236,7 @@ class WatchBaseNote(WatchArchetype):
                 schedule_note_auto_sfx(self.effect_kind, self.target_time)
             else:
                 schedule_note_sfx(self.effect_kind, self.judgment, effect_time)
-            if Options.slot_effect_enabled:
+            if Options.slot_effect_enabled and is_visible_note_kind(self.kind):
                 self.schedule_slot_effects_at(effect_time)
 
         self.result.target_time = self.target_time
@@ -249,7 +245,7 @@ class WatchBaseNote(WatchArchetype):
             play_effects
             and self.is_scored
             and (Options.note_effect_enabled or Options.lane_effect_enabled)
-            and has_note_particles(self.kind)
+            and is_visible_note_kind(self.kind)
             and not is_avoided_damage(self.kind, self.judgment)
         ):
             WatchHitEffect.spawn(note_ref=self.ref())
@@ -353,47 +349,7 @@ class WatchBaseNote(WatchArchetype):
 
     def update_parallel(self):
         self.draw_hitbox()
-        if time() < self.visual_start_time:
-            return
-        if is_head(self.kind) and time() > self.target_time:
-            return
-        if group_hide_notes(self.timescale_group):
-            return
-        if Options.disable_fake_notes and not self.is_scored:
-            return
-        note_alpha = self.visual_note_alpha
-        if note_alpha <= 0:
-            return
-        render_lane, render_size = self.visual_extents
-        if render_size <= 0:
-            return
-        visual_progress = self.visual_progress
-        if not DynamicLayout.progress_start <= visual_progress <= DynamicLayout.progress_cutoff:
-            return
-        if self.has_stage_transform():
-            draw_note(
-                self.kind,
-                render_lane,
-                render_size,
-                visual_progress,
-                self.direction,
-                self.target_time,
-                transform=self.visual_stage_transform().to_screen_transform(),
-                note_alpha=note_alpha,
-                sprite_set=self.sprite_set,
-            )
-        else:
-            draw_note(
-                self.kind,
-                render_lane,
-                render_size,
-                visual_progress,
-                self.direction,
-                self.target_time,
-                transform=IDENTITY_STAGE_SCREEN_TRANSFORM,
-                note_alpha=note_alpha,
-                sprite_set=self.sprite_set,
-            )
+        draw_visual_note(self)
 
     def draw_hitbox(self):
         if not Options.show_hitboxes or not self.is_scored:
