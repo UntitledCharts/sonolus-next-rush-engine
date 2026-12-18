@@ -1208,19 +1208,7 @@ class ConnectorRenderCache(Record):
             self.interp_frac = interp_frac
             self.transform_valid = True
 
-    def update_edge(
-        self,
-        lane: float,
-        size: float,
-        travel: float,
-        interp_frac: float,
-        has_transform: bool,
-        head: StageTransform | None,
-        tail: StageTransform | None,
-        ease_over_elevation: bool = False,
-        elevation_transform: ElevationTransformPreparation | None = None,
-        elevation_frac: float = 0.0,
-    ):
+    def project_edge(self, lane: float, size: float, travel: float):
         width = tilt_width_factor(travel)
         left_x = (lane - size) * width * DynamicLayout.w_scale + DynamicLayout.x_translate
         right_x = (lane + size) * width * DynamicLayout.w_scale + DynamicLayout.x_translate
@@ -1237,6 +1225,27 @@ class ConnectorRenderCache(Record):
         else:
             self.left @= Vec2(left_x, y)
             self.right @= Vec2(right_x, y)
+
+    def project_fixed_edge(self, lane: float, size: float, travel: float, has_transform: bool):
+        self.project_edge(lane, size if size > 0 else CONNECTOR_ZERO_SIZE_FALLBACK, travel)
+        if has_transform:
+            self.left @= self.transform.apply(self.left)
+            self.right @= self.transform.apply(self.right)
+
+    def update_edge(
+        self,
+        lane: float,
+        size: float,
+        travel: float,
+        interp_frac: float,
+        has_transform: bool,
+        head: StageTransform | None,
+        tail: StageTransform | None,
+        ease_over_elevation: bool = False,
+        elevation_transform: ElevationTransformPreparation | None = None,
+        elevation_frac: float = 0.0,
+    ):
+        self.project_edge(lane, size, travel)
         self.elevation = 0.0
         if has_transform:
             assert head is not None
@@ -2480,10 +2489,21 @@ def draw_connector_default(
     last_interp_frac = start_interp_frac
     last_elevation_frac = lerp(elevation_start_frac, elevation_end_frac, start_frac)
     render_cache = ConnectorRenderCache.new()
+    fixed_stage = not ease_over_elevation and transforms_equal and not mask_enabled
+    fixed_z_normal = +z_normal
+    fixed_z_active = +z_active
     if has_transform:
         assert head_transform is not None
         assert tail_transform is not None
-        render_cache.prepare_transform(head_transform, tail_transform, constant_transform)
+        if fixed_stage:
+            render_cache.transform @= head_transform.to_screen_transform()
+            fixed_z_normal.z2 += render_cache.transform.elevation
+            fixed_z_active.z2 += render_cache.transform.elevation
+        else:
+            render_cache.prepare_transform(head_transform, tail_transform, constant_transform)
+    if fixed_stage:
+        # Advance both edges once per sample, even across gaps in the alpha gradient.
+        render_cache.project_fixed_edge(start_lane, start_size, start_travel, has_transform)
 
     segment_count = connector_segment_count(geometry_detail, alpha_range, quality, path_length)
     if len(circular_fracs) > 0:
@@ -2560,7 +2580,20 @@ def draw_connector_default(
                 )
                 segment_visible = mask_status != ConnectorMaskStatus.OUTSIDE
                 segment_mask_enabled = mask_status == ConnectorMaskStatus.NEEDS_CLIPPING
-            if not segment_visible:
+            if fixed_stage:
+                left = +render_cache.left
+                right = +render_cache.right
+                render_cache.project_fixed_edge(next_lane, next_size, next_travel, has_transform)
+                if segment_visible and (last_size > 0 or next_size > 0):
+                    quad = +Quad
+                    if last_travel >= next_travel:
+                        quad @= Quad(bl=left, br=right, tl=render_cache.left, tr=render_cache.right)
+                    else:
+                        quad @= Quad(bl=render_cache.left, br=render_cache.right, tl=left, tr=right)
+                    draw_connector_quad(
+                        quad, visual_state, normal_sprite, active_sprite, fixed_z_normal, fixed_z_active, base_a
+                    )
+            elif not segment_visible:
                 render_cache.edge_valid = False
             elif segment_mask_enabled:
                 assert head_mask is not None
