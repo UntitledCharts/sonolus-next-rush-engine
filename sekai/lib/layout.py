@@ -223,18 +223,25 @@ class StageTransform(Record):
 
     def to_screen_transform(self) -> StageScreenTransform:
         """Compose the components for drawing and input geometry."""
-        cs = cos(self.sr)
-        sn = sin(self.sr)
-        p = self.projection
-        return StageScreenTransform(
-            a00=cs * p.a00 + sn * p.a10,
-            a01=cs * p.a01 + sn * p.a11,
-            a02=cs * p.a02 + sn * p.a12 + self.px * (1 - cs) - sn * self.py + self.tx,
-            a10=-sn * p.a00 + cs * p.a10,
-            a11=-sn * p.a01 + cs * p.a11,
-            a12=-sn * p.a02 + cs * p.a12 + self.py * (1 - cs) + sn * self.px + self.ty,
-            elevation=p.elevation,
-        )
+        result = +StageScreenTransform
+        if self.sr == 0.0:
+            result @= self.projection
+            result.a02 += self.tx
+            result.a12 += self.ty
+        else:
+            cs = cos(self.sr)
+            sn = sin(self.sr)
+            p = self.projection
+            result @= StageScreenTransform(
+                a00=cs * p.a00 + sn * p.a10,
+                a01=cs * p.a01 + sn * p.a11,
+                a02=cs * p.a02 + sn * p.a12 + self.px * (1 - cs) - sn * self.py + self.tx,
+                a10=-sn * p.a00 + cs * p.a10,
+                a11=-sn * p.a01 + cs * p.a11,
+                a12=-sn * p.a02 + cs * p.a12 + self.py * (1 - cs) + sn * self.px + self.ty,
+                elevation=p.elevation,
+            )
+        return result
 
 
 def identity_stage_transform() -> StageTransform:
@@ -251,24 +258,29 @@ def elevation_projection(camera: LayoutTransform, elevation: float) -> StageScre
     One elevation unit raises the stage by one lane width. Before revision 2, the rise also scales with tilt.
     Limit elevation so the stage cannot flip.
     """
-    tilt = camera.stage_tilt
-    tilt_factor = 1.0 if LevelConfig.revision >= EngineRevision.APPARENT_ELEVATION else tilt
-    amount = elevation * camera.w_scale * tilt_factor
-    if tilt > 0:
-        amount = min(amount, -camera.h_scale / tilt)
-    scale_delta = amount * tilt / camera.h_scale
-    shift = amount * ((1 - tilt) * STAGE_WIDTH_MID - tilt * camera.t / camera.h_scale)
-    cs = cos(camera.rotate)
-    sn = sin(camera.rotate)
-    return StageScreenTransform(
-        a00=1 + scale_delta * sn * sn,
-        a01=scale_delta * sn * cs,
-        a02=shift * sn,
-        a10=scale_delta * sn * cs,
-        a11=1 + scale_delta * cs * cs,
-        a12=shift * cs,
-        elevation=amount / camera.w_scale / tilt_factor if tilt_factor > 0 else 0.0,
-    )
+    result = +StageScreenTransform
+    if elevation == 0.0:
+        result @= IDENTITY_STAGE_SCREEN_TRANSFORM
+    else:
+        tilt = camera.stage_tilt
+        tilt_factor = 1.0 if LevelConfig.revision >= EngineRevision.APPARENT_ELEVATION else tilt
+        amount = elevation * camera.w_scale * tilt_factor
+        if tilt > 0:
+            amount = min(amount, -camera.h_scale / tilt)
+        scale_delta = amount * tilt / camera.h_scale
+        shift = amount * ((1 - tilt) * STAGE_WIDTH_MID - tilt * camera.t / camera.h_scale)
+        cs = cos(camera.rotate)
+        sn = sin(camera.rotate)
+        result @= StageScreenTransform(
+            a00=1 + scale_delta * sn * sn,
+            a01=scale_delta * sn * cs,
+            a02=shift * sn,
+            a10=scale_delta * sn * cs,
+            a11=1 + scale_delta * cs * cs,
+            a12=shift * cs,
+            elevation=amount / camera.w_scale / tilt_factor if tilt_factor > 0 else 0.0,
+        )
+    return result
 
 
 def stage_rotation_pivot(camera: LayoutTransform, judge_depth: float) -> Vec2:
@@ -384,35 +396,38 @@ def compute_stage_transform(
     rotation_center_y_offset: float = 0.0,
 ) -> StageTransform:
     travel = approach_at_tilt(1.0, camera.stage_tilt)
-    width = width_factor_at_tilt(travel, camera.stage_tilt)
     projection = elevation_projection(camera, elevation)
     base_t = Layout.field_h * FIELD_T_FACTOR
     base_h = Layout.field_h * FIELD_B_FACTOR - base_t
     center_judge_y = camera.h_scale * (travel + base_t / base_h)
-    center = rotation_center_terms(
-        camera,
-        travel,
-        width,
-        mask_lane,
-        rotation_center,
-        next_rotation_center,
-        rotation_center_progress,
-        rotation_center_x_offset,
-        rotation_center_y_offset,
-        center_judge_y,
-        center_weight,
-    ).at(projection)
     offset = Vec2(
         x_lane_translate * camera.w_scale,
         y_lane_translate * camera.w_scale - center_weight * center_judge_y,
     ).rotate(-camera.rotate)
     pivot = projection.apply(stage_rotation_pivot(camera, travel))
-    cs = cos(stage_rotate)
-    sn = sin(stage_rotate)
-    dx = center.x - pivot.x
-    dy = center.y - pivot.y
-    tx = offset.x + (1 - cs) * dx - sn * dy
-    ty = offset.y + (1 - cs) * dy + sn * dx
+    tx = offset.x
+    ty = offset.y
+    if stage_rotate != 0.0:
+        width = width_factor_at_tilt(travel, camera.stage_tilt)
+        center = rotation_center_terms(
+            camera,
+            travel,
+            width,
+            mask_lane,
+            rotation_center,
+            next_rotation_center,
+            rotation_center_progress,
+            rotation_center_x_offset,
+            rotation_center_y_offset,
+            center_judge_y,
+            center_weight,
+        ).at(projection)
+        cs = cos(stage_rotate)
+        sn = sin(stage_rotate)
+        dx = center.x - pivot.x
+        dy = center.y - pivot.y
+        tx = offset.x + (1 - cs) * dx - sn * dy
+        ty = offset.y + (1 - cs) * dy + sn * dx
     return StageTransform(sr=stage_rotate, px=pivot.x, py=pivot.y, tx=tx, ty=ty, projection=projection)
 
 
