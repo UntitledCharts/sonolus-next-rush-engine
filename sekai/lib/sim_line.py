@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+from math import inf
 from typing import TYPE_CHECKING
 
-from sonolus.script.interval import clamp, lerp, unlerp, unlerp_clamped
+from sonolus.script.interval import Interval, clamp, lerp, unlerp, unlerp_clamped
 from sonolus.script.runtime import time
 
+from sekai.debug import DISABLE_NOTES
 from sekai.lib.layer import get_z, layers
 from sekai.lib.layout import (
     IDENTITY_STAGE_SCREEN_TRANSFORM,
@@ -15,19 +17,33 @@ from sekai.lib.layout import (
     layout_sim_line,
     segment_outside_progress_range,
 )
+from sekai.lib.note_geometry import share_stage_transform, share_trajectory
 from sekai.lib.options import Options
 from sekai.lib.skin import ActiveSkin
-from sekai.lib.timescale import group_hide_notes
-from sekai.lib.timescale_consumer import note_progress
+from sekai.lib.timescale import MIN_START_TIME, group_hide_notes
+from sekai.lib.timescale_consumer import note_progress, note_visibility_end
 
 if TYPE_CHECKING:
     from sekai.play.sim_line import SimLine
     from sekai.watch.sim_line import WatchSimLine
 
 
+def prepare_sim_line(line: SimLine | WatchSimLine) -> Interval:
+    left, right = line.left, line.right
+    start, end = inf, inf
+    if not DISABLE_NOTES and Options.sim_line_enabled and left.preprocess_done and right.preprocess_done:
+        line.shared_trajectory = share_trajectory(left, right)
+        line.shared_stage_transform = share_stage_transform(left, right)
+        # Hiding either endpoint hides the line. It also fades out at a progress
+        # difference of one, so it cannot span the approach before either note is due.
+        end = min(note_visibility_end(left), note_visibility_end(right))
+        start = min(left.scheduled_spawn_time, right.scheduled_spawn_time)
+        if end <= MIN_START_TIME or start >= end:
+            start = inf
+    return Interval(start, end)
+
+
 def draw_sim_line(line: SimLine | WatchSimLine):
-    if not Options.sim_line_enabled:
-        return
     left = line.left
     right = line.right
     shared = line.shared_stage_transform

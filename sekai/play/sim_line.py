@@ -5,14 +5,9 @@ from sonolus.script.runtime import time
 
 from sekai.debug import DISABLE_NOTES
 from sekai.lib import archetype_names
-from sekai.lib.note_geometry import share_stage_transform, share_trajectory
-from sekai.lib.sim_line import draw_sim_line
-from sekai.lib.timescale import MIN_START_TIME, TrajectoryCache
-from sekai.lib.timescale_consumer import (
-    note_visibility_end,
-    register_note_group_window,
-    segment_visual_spawn_time,
-)
+from sekai.lib.sim_line import draw_sim_line, prepare_sim_line
+from sekai.lib.timescale import TrajectoryCache
+from sekai.lib.timescale_consumer import register_note_group_window
 from sekai.play.note import BaseNote
 
 
@@ -30,31 +25,14 @@ class SimLine(PlayArchetype):
     right_trajectory_second: TrajectoryCache = entity_memory()
 
     spawn_time: float = entity_data()
-    scheduled_spawn_time: float = entity_data()
     visibility_end_time: float = entity_data()
 
     @callback(order=1)
     def preprocess(self):
-        self.spawn_time = inf
-        self.scheduled_spawn_time = inf
-        if DISABLE_NOTES:
-            return
-        if not self.left.preprocess_done or not self.right.preprocess_done:
-            return
-        self.shared_trajectory = share_trajectory(self.left, self.right)
-        self.shared_stage_transform = share_stage_transform(self.left, self.right)
-        # Hiding either endpoint hides the line.
-        self.visibility_end_time = min(note_visibility_end(self.left), note_visibility_end(self.right))
-        if self.visibility_end_time <= MIN_START_TIME:
-            return
-        start_time = min(
-            self.left.scheduled_spawn_time,
-            self.right.scheduled_spawn_time,
-            segment_visual_spawn_time(
-                self.left, self.right, min(self.left.target_time, self.right.target_time, self.visibility_end_time)
-            ),
-        )
-        if start_time == inf or start_time >= self.visibility_end_time:
+        visibility = prepare_sim_line(self)
+        start_time, self.visibility_end_time = visibility.start, visibility.end
+        self.spawn_time = start_time
+        if start_time == inf:
             return
         end_time = min(max(self.left.target_time, self.right.target_time), self.visibility_end_time) + 1.0
         self.left.extend_stage_windows(start_time - 1.0, end_time)
@@ -64,22 +42,18 @@ class SimLine(PlayArchetype):
         group_end = max(start_time, min(self.left.target_time, self.visibility_end_time))
         register_note_group_window(self.left, start_time, group_end)
         register_note_group_window(self.right, start_time, group_end)
-        self.spawn_time = start_time
-        self.scheduled_spawn_time = start_time
 
     def spawn_order(self) -> float:
         if DISABLE_NOTES:
             return 1e8
-        return self.scheduled_spawn_time
+        return self.spawn_time
 
     def should_spawn(self) -> bool:
         if DISABLE_NOTES:
             return False
-        return time() >= self.scheduled_spawn_time
+        return time() >= self.spawn_time
 
     def update_parallel(self):
-        if time() < self.spawn_time:
-            return
         if (
             self.left.is_despawned
             or self.right.is_despawned

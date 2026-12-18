@@ -311,12 +311,3 @@ def note_visual_spawn_time(note: Any, latest: float) -> float:
     sources = +VarArray[VisibilitySource, Dim[4]]
     append_note_visibility_sources(note, sources)
     return get_sources_visual_spawn_time(sources, latest)
-
-
-def segment_visual_spawn_time(head: Any, tail: Any, latest: float) -> float:
-    if latest < MIN_START_TIME:
-        return inf
-    sources = +VarArray[VisibilitySource, Dim[4]]
-    append_note_visibility_sources(head, sources)
-    append_note_visibility_sources(tail, sources)
-    return get_sources_visual_spawn_time(sources, latest)
