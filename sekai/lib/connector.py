@@ -798,6 +798,7 @@ def prepare_note_connector(connector: Connector | WatchConnector):
         and head.elevation == 0
         and (head.stage_ref.index <= 0 or head.stage_ref.get().first_transform_change_ref.index <= 0)
     )
+    prepare_connector_band(connector)
     connector.kind = segment_head.segment_kind
     connector.render_info = get_connector_render_info(connector.kind, segment_head.segment_layer)
     connector.ease_type = head.connector_ease
@@ -879,6 +880,19 @@ def draw_note_connector(connector: Connector | WatchConnector, visual_state: Con
         tail_transform @= identity_stage_transform()
     else:
         tail_transform @= tail.visual_stage_transform()
+        if (
+            connector.band_radius > 0
+            and tail_transform.projection.elevation == 0
+            and not tail.stage_ref.get().props.mask_notes
+            and connector_band_off_screen(
+                tail.stage_ref.get().props.pivot_lane + connector.band_rel_lane,
+                connector.band_radius,
+                head_visual_progress,
+                tail_visual_progress,
+                tail_transform,
+            )
+        ):
+            return
     head_mask = +VisualMask
     tail_mask = tail.visual_mask
     if shared_stage_transform:
@@ -1551,23 +1565,44 @@ def draw_connector_masked_segment(
     render_cache.edge_valid = False
 
 
+def prepare_connector_band(connector: Connector | WatchConnector):
+    head, tail = connector.head, connector.tail
+    # On a shared stage, the lane bounds move with the pivot. A monotone
+    # ribbon stays within them even after the head passes or an end is clipped.
+    connector.band_radius = 0.0
+    if (
+        connector.shared_stage_transform
+        and not connector.identity_stage
+        and head.stage_ref.index > 0
+        and not connector.ease_over_elevation
+        and connector.segment_head.segment_presentation == SegmentPresentation.DEFAULT
+        and EaseType.LINEAR <= head.connector_ease <= EaseType.OUT_IN_CIRC
+        and head.head_ease_frac == 0
+        and tail.tail_ease_frac == 1
+        and min(head.size, tail.size) >= 0
+    ):
+        connector.band_rel_lane = (head.rel_lane + tail.rel_lane) / 2
+        # Double the half-width to allow for sprites that extend past the sides.
+        connector.band_radius = abs(head.rel_lane - tail.rel_lane) / 2 + 2 * max(
+            head.size, tail.size, CONNECTOR_ZERO_SIZE_FALLBACK
+        )
+
+
 def connector_band_off_screen(
-    start_lane: float,
-    start_size: float,
-    start_travel: float,
-    end_lane: float,
-    end_size: float,
-    end_travel: float,
-    transform: StageScreenTransform,
+    lane: float,
+    radius: float,
+    start_progress: float,
+    end_progress: float,
+    stage: StageTransform,
 ) -> bool:
     """Bound a monotone connector in a lane band on a rigid stage."""
+    start_travel = approach(clamp(start_progress, DynamicLayout.progress_start, DynamicLayout.progress_cutoff))
+    end_travel = approach(clamp(end_progress, DynamicLayout.progress_start, DynamicLayout.progress_cutoff))
+    transform = stage.to_screen_transform()
     # For a fixed lane, position is affine in travel even under perspective.
-    lane = (start_lane + end_lane) / 2
     first = transform.apply(transformed_vec_at(lane, start_travel))
     last = transform.apply(transformed_vec_at(lane, end_travel))
     width = max(abs(tilt_width_factor(start_travel)), abs(tilt_width_factor(end_travel)))
-    # Double the half-width to allow for sprites that extend past the sides.
-    radius = abs(start_lane - end_lane) / 2 + 2 * max(start_size, end_size, CONNECTOR_ZERO_SIZE_FALLBACK)
     padding = radius * abs(DynamicLayout.w_scale) * width
     dx, dy = padding, padding
     if DynamicLayout.rotate == 0:
@@ -2312,18 +2347,6 @@ def draw_connector_default(
     if has_transform and use_fixed_transform:
         assert head_transform is not None
         fixed_transform @= head_transform.to_screen_transform()
-        if (
-            fixed_transform.elevation == 0
-            and not ease_over_elevation
-            and EaseType.LINEAR <= ease_type <= EaseType.OUT_IN_CIRC
-            and head_ease_frac == 0
-            and tail_ease_frac == 1
-            and min(head_size, tail_size) >= 0
-            and connector_band_off_screen(
-                start_lane, start_size, start_travel, end_lane, end_size, end_travel, fixed_transform
-            )
-        ):
-            return
     geometry_detail = 20.0
     alpha_range = abs(end_alpha - start_alpha) * alpha_option
     if min(start_alpha, end_alpha) * alpha_option >= 1:
