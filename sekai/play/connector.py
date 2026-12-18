@@ -29,6 +29,7 @@ from sekai.lib.connector import (
     draw_note_connector,
     get_connector_base_kind,
     get_connector_input_leniency,
+    is_collapsed_slide,
     is_fake_active_connector,
     prepare_note_connector,
     schedule_connector_sfx,
@@ -181,10 +182,19 @@ class Connector(PlayArchetype):
         register_group_window(self.segment_head.timescale_group, spawn_time, self.end_time)
         self.start_time = start_time
         self.scheduled_spawn_time = spawn_time
+        if is_collapsed_slide(self):
+            # No ribbon to draw before the first visual or input update.
+            self.scheduled_spawn_time = min(
+                self.visual_active_interval.start,
+                self.input_active_interval.start,
+                self.active_head.target_time + min(0, input_offset()),
+            )
 
     def initialize(self):
         if self.head_ref.index == self.active_head_ref.index:
-            SlideManager.spawn(active_head_ref=self.active_head_ref, active_tail_ref=self.active_tail_ref)
+            Streams.connector_effect_kinds[self.active_head_ref.index][-2] = ConnectorKind.NONE
+            if self.active_head.target_time < self.active_tail.target_time:
+                SlideManager.spawn(active_head_ref=self.active_head_ref, active_tail_ref=self.active_tail_ref)
         Streams.connector_visual_states[self.index][-2] = ConnectorVisualState.WAITING
 
     def spawn_order(self) -> float:
@@ -348,7 +358,6 @@ class SlideManager(PlayArchetype):
         self.segment_cursor_time = -1e8
         self.next_trail_spawn_time = -1e8
         self.next_slot_spawn_time = -1e8
-        Streams.connector_effect_kinds[self.active_head.index][-2] = ConnectorKind.NONE
         self.last_effect_kind = ConnectorKind.NONE
 
     def update_parallel(self):

@@ -26,6 +26,7 @@ from sekai.lib.connector import (
     draw_connector_slot_glow_effect,
     draw_note_connector,
     get_connector_base_kind,
+    is_collapsed_slide,
     prepare_note_connector,
     schedule_connector_sfx,
     should_show_connector_hitbox,
@@ -139,10 +140,11 @@ class WatchConnector(WatchArchetype):
         if self.head_ref.index == self.active_head_ref.index:
             manager_end = slide_manager_end_time(self.active_tail)
             extend_note_chain_stage_windows(self.active_head, self.active_head.target_time, manager_end)
-            WatchSlideManager.spawn(active_head_ref=self.active_head_ref, active_tail_ref=self.active_tail_ref)
+            if self.active_head.target_time < manager_end:
+                WatchSlideManager.spawn(active_head_ref=self.active_head_ref, active_tail_ref=self.active_tail_ref)
 
         self.start_time = start_time
-        self.scheduled_spawn_time = start_time
+        self.scheduled_spawn_time = self.visual_active_interval.start if is_collapsed_slide(self) else start_time
 
     def spawn_time(self) -> float:
         if DISABLE_NOTES:

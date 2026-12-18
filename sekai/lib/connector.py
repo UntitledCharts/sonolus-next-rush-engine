@@ -810,6 +810,16 @@ def prepare_note_connector(connector: Connector | WatchConnector):
         connector.render_info.tail_alpha_frac = get_connector_alpha_frac(tail, segment_head, segment_tail)
 
 
+def is_collapsed_slide(connector: Connector | WatchConnector) -> bool:
+    # A zero-length segment can still own a longer slide and its effects.
+    return (
+        connector.shared_trajectory
+        and connector.shared_stage_transform
+        and connector.active_head_ref.index > 0
+        and connector.active_head.target_time == connector.active_tail.target_time
+    )
+
+
 def _unprojected_elevation(note: BaseNote | WatchBaseNote) -> float:
     if note.stage_ref.index > 0:
         return note.stage_ref.get().props.elevation + note.elevation
