@@ -27,9 +27,10 @@ def draw_slot_glow_effect(
 ):
     progress = unlerp_clamped(start_time, end_time, time())
     height = unlerp_clamped(1, 0.8, progress)
+    travel = judge_line_travel(y_offset)
     layout = transform.transform_billboard(
-        layout_slot_glow_effect(lane, size, height, y_offset=y_offset),
-        transformed_vec_at(lane, judge_line_travel(y_offset)),
+        layout_slot_glow_effect(lane, travel, size, height),
+        transformed_vec_at(lane, travel),
     )
     z = get_z(layers.slot_glow_effect, start_time, lane, elevation=transform.elevation, invert_time=True)
     a = lerp(1, 0, progress)
@@ -46,7 +47,7 @@ def draw_slot_effect(
     transform: StageScreenTransform,
 ):
     progress = unlerp_clamped(start_time, end_time, time())
-    layout = transform.transform_quad(layout_slot_effect(lane, y_offset=y_offset))
+    layout = transform.transform_quad(layout_slot_effect(lane, judge_line_travel(y_offset)))
     z = get_z(layers.slot_effect, start_time, lane, elevation=transform.elevation, invert_time=True)
     a = lerp(1, 0, progress)
     sprite.draw(layout, z=z.tuple, a=a)

@@ -2759,7 +2759,8 @@ def update_circular_connector_particle(
 ):
     if not Options.note_effect_enabled:
         return
-    layout = transform.transform_quad(layout_circular_effect(lane, w=3.5, h=2.1, y_offset=y_offset))
+    travel = judge_line_travel(y_offset)
+    layout = transform.transform_quad(layout_circular_effect(lane, travel, w=3.5, h=2.1))
     if replace or handle.id == 0:
         particle = +Particle(-1)
         base_kind = get_connector_base_kind(kind)
@@ -2895,9 +2896,10 @@ def draw_connector_slot_glow_effect(
         case _:
             assert_never(base_kind)
     height = (3.25 + (cos((time() - start_time) * 8 * pi) + 1) / 2) / 4.25
+    travel = judge_line_travel(y_offset)
     layout = transform.transform_billboard(
-        layout_slot_glow_effect(lane, size, height, y_offset=y_offset),
-        transformed_vec_at(lane, judge_line_travel(y_offset)),
+        layout_slot_glow_effect(lane, travel, size, height),
+        transformed_vec_at(lane, travel),
     )
     z = get_z(layers.slot_glow_effect, start_time, lane, elevation=transform.elevation, invert_time=True)
     a = remap_clamped(start_time, start_time + 0.25, 0.0, 0.3, time())

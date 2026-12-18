@@ -959,7 +959,7 @@ def play_note_hit_effects(
                 duration=0.5 / Options.effect_animation_speed,
             )
         if particles.circular.is_available:
-            layout = layout_circular_effect(lane, w=1.75, h=1.05, y_offset=y_offset)
+            layout = layout_circular_effect(lane, travel, w=1.75, h=1.05)
             particles.circular.spawn(place(layout), duration=0.6 / Options.effect_animation_speed)
         if particles.directional.is_available:
             match direction:
@@ -971,13 +971,13 @@ def play_note_hit_effects(
                     shear = 1
                 case _:
                     assert_never(direction)
-            layout = layout_rotated_linear_effect(lane, shear=shear, y_offset=y_offset)
+            layout = layout_rotated_linear_effect(lane, travel, shear)
             particles.directional.spawn(
                 transform.transform_billboard(layout, anchor, rotation=rotation),
                 duration=0.32 / Options.effect_animation_speed,
             )
         if particles.tick.is_available:
-            layout = layout_tick_effect(lane, y_offset=y_offset)
+            layout = layout_tick_effect(anchor, travel)
             particles.tick.spawn(
                 transform.transform_billboard(layout, anchor, rotation=rotation),
                 duration=0.6 / Options.effect_animation_speed,

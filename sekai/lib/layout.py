@@ -1603,8 +1603,7 @@ def layout_flick_arrow_fallback(
     )
 
 
-def layout_slot_effect(lane: float, y_offset: float = 0.0) -> Quad:
-    travel = judge_line_travel(y_offset)
+def layout_slot_effect(lane: float, travel: float) -> Quad:
     nh = DynamicLayout.note_h
     return perspective_rect(
         l=lane - 0.5,
@@ -1615,9 +1614,8 @@ def layout_slot_effect(lane: float, y_offset: float = 0.0) -> Quad:
     )
 
 
-def layout_slot_glow_effect(lane: float, size: float, height: float, y_offset: float = 0.0) -> Quad:
+def layout_slot_glow_effect(lane: float, travel: float, size: float, height: float) -> Quad:
     s = 1 + 0.25 * Options.slot_effect_size
-    travel = judge_line_travel(y_offset)
     h = 4.25 * DynamicLayout.w_scale * Options.slot_effect_size * tilt_width_factor(travel)
     up = rotate_with_camera(Vec2(0, h))
     l_min = transformed_vec_at(lane - size, travel)
@@ -1645,9 +1643,8 @@ def layout_linear_effect(lane: float, travel: float) -> Quad:
     )
 
 
-def layout_rotated_linear_effect(lane: float, shear: float, y_offset: float = 0.0) -> Quad:
+def layout_rotated_linear_effect(lane: float, travel: float, shear: float) -> Quad:
     w = Options.note_effect_size
-    travel = judge_line_travel(y_offset)
     bl = transformed_vec_at(lane - w, travel)
     br = transformed_vec_at(lane + w, travel)
     up = (br - bl).orthogonal()
@@ -1659,8 +1656,7 @@ def layout_rotated_linear_effect(lane: float, shear: float, y_offset: float = 0.
     ).rotate_about(atan(-(shear + 0.125 * lane) / 2), pivot=(bl + br) / 2)
 
 
-def layout_circular_effect(lane: float, w: float, h: float, y_offset: float = 0.0) -> Quad:
-    travel = judge_line_travel(y_offset)
+def layout_circular_effect(lane: float, travel: float, w: float, h: float) -> Quad:
     width = tilt_width_factor(travel)
     w *= Options.note_effect_size * width
     h *= Options.note_effect_size * DynamicLayout.w_scale / DynamicLayout.h_scale
@@ -1678,10 +1674,9 @@ def layout_circular_effect(lane: float, w: float, h: float, y_offset: float = 0.
     )
 
 
-def layout_tick_effect(lane: float, y_offset: float = 0.0) -> Quad:
-    travel = judge_line_travel(y_offset)
+def layout_tick_effect(center: Vec2, travel: float) -> Quad:
     w = 4 * DynamicLayout.w_scale * Options.note_effect_size * tilt_width_factor(travel)
-    return tick_quad(transformed_vec_at(lane, travel), w)
+    return tick_quad(center, w)
 
 
 def layout_slide_connector_segment(
