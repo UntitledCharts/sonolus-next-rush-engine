@@ -549,7 +549,6 @@ class SlideManager(PlayArchetype):
                 pass
 
     def active_segment_transform_and_note_alpha(self) -> tuple[StageTransform, float]:
-        result = +StageTransform
         # The cached segment is valid only while playback moves forward.
         if time() < self.segment_cursor_time:
             self.segment_head_ref @= self.active_head_ref
@@ -561,6 +560,7 @@ class SlideManager(PlayArchetype):
         self.segment_head_ref @= head_ref
         self.segment_cursor_time = time()
         seg_head = head_ref.get()
+        result = seg_head.visual_stage_transform()
         note_alpha = seg_head.visual_note_alpha
         if next_ref.index > 0:
             seg_tail = next_ref.get()
@@ -573,13 +573,11 @@ class SlideManager(PlayArchetype):
                 time(),
             )
             result @= blend_stage_transform(
-                seg_head.visual_stage_transform(),
+                result,
                 seg_tail.visual_stage_transform(),
                 transform_frac,
             )
-            note_alpha = lerp(seg_head.visual_note_alpha, seg_tail.visual_note_alpha, frac)
-        else:
-            result @= seg_head.visual_stage_transform()
+            note_alpha = lerp(note_alpha, seg_tail.visual_note_alpha, frac)
         return result, note_alpha
 
     @property

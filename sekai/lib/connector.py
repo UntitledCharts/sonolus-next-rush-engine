@@ -80,7 +80,7 @@ if TYPE_CHECKING:
     from sekai.watch.note import WatchBaseNote
 
 
-type ElevationTransform = Callable[[float, float], StageTransform]
+type PrepareElevation = Callable[[], ElevationTransformPreparation]
 
 CONNECTOR_TRAIL_SPAWN_PERIOD = 0.1
 CONNECTOR_SLOT_SPAWN_PERIOD = 0.2
@@ -866,10 +866,10 @@ def draw_note_connector(connector: Connector | WatchConnector, visual_state: Con
     elevation_preparation = alloc(ElevationTransformPreparation)
     elevation_preparation.ready = False
 
-    def elevation_transform(interp_frac: float, elevation_frac: float) -> StageTransform:
-        if not elevation_preparation.ready:
+    def prepare_elevation() -> ElevationTransformPreparation:
+        if connector.ease_over_elevation and not elevation_preparation.ready:
             prepare_connector_elevation(elevation_preparation, head, tail, current_layout_transform())
-        return elevation_preparation.at(interp_frac, elevation_frac)
+        return elevation_preparation
 
     draw_connector(
         kind=connector.kind,
@@ -909,7 +909,7 @@ def draw_note_connector(connector: Connector | WatchConnector, visual_state: Con
         head_mask=head_mask,
         tail_mask=tail_mask,
         ease_over_elevation=connector.ease_over_elevation,
-        elevation_transform=elevation_transform,
+        prepare_elevation=prepare_elevation,
         head_alpha_frac=head_alpha_frac,
         tail_alpha_frac=tail_alpha_frac,
     )
@@ -945,7 +945,7 @@ def draw_connector(
     tail_mask: VisualMask | None = None,
     shared_transform: bool = False,
     ease_over_elevation: bool = False,
-    elevation_transform: ElevationTransform | None = None,
+    prepare_elevation: PrepareElevation | None = None,
     head_alpha_frac: float = -1.0,
     tail_alpha_frac: float = -1.0,
     render_info: ConnectorRenderInfo | None = None,
@@ -1121,7 +1121,7 @@ def draw_connector(
                     shared_transform=shared_transform,
                     constant_interp_frac=constant_interp_frac,
                     ease_over_elevation=ease_over_elevation,
-                    elevation_transform=elevation_transform,
+                    prepare_elevation=prepare_elevation,
                     constant_elevation=constant_elevation,
                     elevation_start_frac=0.0 if first_piece else split_frac,
                     elevation_end_frac=1.0 if last_piece else split_frac,
@@ -1252,7 +1252,7 @@ class ConnectorRenderCache(Record):
         head: StageTransform | None,
         tail: StageTransform | None,
         ease_over_elevation: bool = False,
-        elevation_transform: ElevationTransform | None = None,
+        elevation_transform: ElevationTransformPreparation | None = None,
         elevation_frac: float = 0.0,
     ):
         width = tilt_width_factor(travel)
@@ -1277,7 +1277,7 @@ class ConnectorRenderCache(Record):
             assert tail is not None
             if ease_over_elevation:
                 assert elevation_transform is not None
-                transform = elevation_transform(interp_frac, elevation_frac).to_screen_transform()
+                transform = elevation_transform.at(interp_frac, elevation_frac).to_screen_transform()
                 self.left @= transform.apply(self.left)
                 self.right @= transform.apply(self.right)
                 self.elevation = transform.elevation
@@ -1409,7 +1409,7 @@ def draw_connector_default_segment(
     render_cache: ConnectorRenderCache,
     cache_edges: bool = False,
     ease_over_elevation: bool = False,
-    elevation_transform: ElevationTransform | None = None,
+    elevation_transform: ElevationTransformPreparation | None = None,
     start_elevation_frac: float = 0.0,
     end_elevation_frac: float = 1.0,
 ):
@@ -1487,7 +1487,7 @@ def draw_connector_masked_segment(
     tail_mask: VisualMask,
     same_mask_stage: bool,
     ease_over_elevation: bool = False,
-    elevation_transform: ElevationTransform | None = None,
+    elevation_transform: ElevationTransformPreparation | None = None,
     start_elevation_frac: float = 0.0,
     end_elevation_frac: float = 1.0,
 ):
@@ -2026,7 +2026,7 @@ def elevation_connector_fracs(
     elevation_end_frac: float,
     start_frac: float,
     end_frac: float,
-    elevation_transform: ElevationTransform,
+    elevation_transform: ElevationTransformPreparation,
     quality: float,
     constant_interp_frac: float,
     minimum_detail: float = 0.0,
@@ -2070,7 +2070,7 @@ def elevation_connector_fracs(
             travel = approach_cache.at(lerp(start_visual_progress, end_visual_progress, frac))
             width = tilt_width_factor(travel) * DynamicLayout.w_scale
             y = travel * DynamicLayout.h_scale + DynamicLayout.t
-        stage = elevation_transform(interp_frac, lerp(elevation_start_frac, elevation_end_frac, global_frac))
+        stage = elevation_transform.at(interp_frac, lerp(elevation_start_frac, elevation_end_frac, global_frac))
         transform = stage.to_screen_transform()
         raw_left = transform.apply(
             Vec2((lane - size) * width + DynamicLayout.x_translate, y).rotate(-DynamicLayout.rotate)
@@ -2265,7 +2265,7 @@ def draw_connector_default(
     shared_transform: bool = False,
     constant_interp_frac: float = -1.0,
     ease_over_elevation: bool = False,
-    elevation_transform: ElevationTransform | None = None,
+    prepare_elevation: PrepareElevation | None = None,
     constant_elevation: bool = False,
     elevation_start_frac: float = 0.0,
     elevation_end_frac: float = 1.0,
@@ -2350,8 +2350,8 @@ def draw_connector_default(
     quality = get_connector_quality_option(kind, base_kind=base_kind)
     circular_fracs = alloc(VarArray[float, Dim[128]])
     circular_fracs.clear()
+    minimum_detail = 0.0
     if ease_over_elevation and quality > 0:
-        assert elevation_transform is not None
         minimum_detail = alpha_range * quality / (2 * CONNECTOR_ALPHA_ERROR)
         if (
             ease_type == EaseType.LINEAR
@@ -2392,6 +2392,10 @@ def draw_connector_default(
                 minimum_detail,
             )
             return
+    # Prepare once per span instead of inlining setup at every adaptive sample.
+    elevation_transform = prepare_elevation() if prepare_elevation is not None else None
+    if ease_over_elevation and quality > 0:
+        assert elevation_transform is not None
         elevation_connector_fracs(
             circular_fracs,
             ease_type,
