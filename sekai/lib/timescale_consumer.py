@@ -51,8 +51,7 @@ def note_progress(note: Any, first: TrajectoryCache, second: TrajectoryCache, no
     if same_beat:
         return lerp(head_progress, tail_progress, note.head_ease_frac)
     head_frac = 0.0 if before_head else safe_unlerp_clamped(head.target_time, tail.target_time, now)
-    target_frac = safe_unlerp_clamped(head.target_time, tail.target_time, note.target_time)
-    return lerp(head_progress, tail_progress, safe_unlerp_clamped(head_frac, 1.0, target_frac))
+    return lerp(head_progress, tail_progress, safe_unlerp_clamped(head_frac, 1.0, note.head_ease_frac))
 
 
 def note_visual_progress(note: Any, first: TrajectoryCache, second: TrajectoryCache, now: float) -> float:
