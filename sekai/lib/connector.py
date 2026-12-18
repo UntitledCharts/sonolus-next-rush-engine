@@ -1294,64 +1294,39 @@ def connector_mask_status(
     return ConnectorMaskStatus.NEEDS_CLIPPING
 
 
-def connector_span_length(
+def fixed_connector_span_length(
     start_lane: float,
     start_size: float,
     start_travel: float,
     end_lane: float,
     end_size: float,
     end_travel: float,
-    head_transform: StageTransform | None = None,
-    tail_transform: StageTransform | None = None,
-    start_interp_frac: float = 0.0,
-    end_interp_frac: float = 1.0,
-    *,
-    has_transform: bool = True,
-    transforms_equal: bool | None = None,
+    transform: StageTransform | None,
+    has_transform: bool,
 ) -> float:
-    """Estimate the guide's span from its projected endpoint edges."""
-    if (
-        not has_transform
-        or head_transform is None
-        or tail_transform is None
-        or (head_transform == tail_transform if transforms_equal is None else transforms_equal)
-    ):
-        start_width = tilt_width_factor(start_travel) * DynamicLayout.w_scale
-        end_width = tilt_width_factor(end_travel) * DynamicLayout.w_scale
-        left_change = (end_lane - end_size) * end_width - (start_lane - start_size) * start_width
-        right_change = (end_lane + end_size) * end_width - (start_lane + start_size) * start_width
-        y_change = (end_travel - start_travel) * DynamicLayout.h_scale
-        if has_transform and head_transform is not None and tail_transform is not None:
-            p = head_transform.projection
-            if p.a00 != 1 or p.a01 != 0 or p.a10 != 0 or p.a11 != 1:
-                camera_cos = cos(-DynamicLayout.rotate)
-                camera_sin = sin(-DynamicLayout.rotate)
-                left_x = left_change * camera_cos - y_change * camera_sin
-                left_y = left_change * camera_sin + y_change * camera_cos
-                right_x = right_change * camera_cos - y_change * camera_sin
-                right_y = right_change * camera_sin + y_change * camera_cos
-                return sqrt(
-                    max(
-                        (p.a00 * left_x + p.a01 * left_y) ** 2 + (p.a10 * left_x + p.a11 * left_y) ** 2,
-                        (p.a00 * right_x + p.a01 * right_y) ** 2 + (p.a10 * right_x + p.a11 * right_y) ** 2,
-                    )
+    """Estimate the longer projected edge when both endpoints use the same transform."""
+    start_width = tilt_width_factor(start_travel) * DynamicLayout.w_scale
+    end_width = tilt_width_factor(end_travel) * DynamicLayout.w_scale
+    left_change = (end_lane - end_size) * end_width - (start_lane - start_size) * start_width
+    right_change = (end_lane + end_size) * end_width - (start_lane + start_size) * start_width
+    y_change = (end_travel - start_travel) * DynamicLayout.h_scale
+    if has_transform and transform is not None:
+        p = transform.projection
+        if p.a00 != 1 or p.a01 != 0 or p.a10 != 0 or p.a11 != 1:
+            camera_cos = cos(-DynamicLayout.rotate)
+            camera_sin = sin(-DynamicLayout.rotate)
+            left_x = left_change * camera_cos - y_change * camera_sin
+            left_y = left_change * camera_sin + y_change * camera_cos
+            right_x = right_change * camera_cos - y_change * camera_sin
+            right_y = right_change * camera_sin + y_change * camera_cos
+            return sqrt(
+                max(
+                    (p.a00 * left_x + p.a01 * left_y) ** 2 + (p.a10 * left_x + p.a11 * left_y) ** 2,
+                    (p.a00 * right_x + p.a01 * right_y) ** 2 + (p.a10 * right_x + p.a11 * right_y) ** 2,
                 )
-        # Fixed rotations and translations do not change the edge lengths.
-        return sqrt(max(left_change**2, right_change**2) + y_change**2)
-
-    start_transform = blend_stage_transform(head_transform, tail_transform, start_interp_frac).to_screen_transform()
-    end_transform = blend_stage_transform(head_transform, tail_transform, end_interp_frac).to_screen_transform()
-    segment = st_slide_connector_segment(
-        start_lane,
-        start_size,
-        start_travel,
-        end_lane,
-        end_size,
-        end_travel,
-        start_transform,
-        end_transform,
-    )
-    return max((segment.tl - segment.bl).magnitude, (segment.tr - segment.br).magnitude)
+            )
+    # Fixed rotations and translations do not change the edge lengths.
+    return sqrt(max(left_change**2, right_change**2) + y_change**2)
 
 
 def connector_segment_count(geometry_detail: float, alpha_range: float, quality: float, path_length: float) -> int:
@@ -2377,7 +2352,6 @@ def draw_connector_default(
         if mask_status == ConnectorMaskStatus.INSIDE:
             mask_enabled = False
 
-    vertical_span = abs((end_travel - start_travel) * DynamicLayout.h_scale)
     has_transform = elevation_dynamic or (
         head_transform is not None
         and tail_transform is not None
@@ -2409,8 +2383,8 @@ def draw_connector_default(
     if min(start_alpha, end_alpha) * alpha_option >= 1:
         alpha_range = 0.0
     quality = render_info.quality
-    circular_fracs = alloc(VarArray[float, Dim[128]])
-    circular_fracs.clear()
+    sample_fracs = alloc(VarArray[float, Dim[128]])
+    sample_fracs.clear()
     minimum_detail = 0.0
     if ease_over_elevation and quality > 0:
         minimum_detail = alpha_range * quality / (2 * CONNECTOR_ALPHA_ERROR)
@@ -2464,7 +2438,7 @@ def draw_connector_default(
         if not has_transform:
             fixed_transform @= IDENTITY_STAGE_SCREEN_TRANSFORM
         elevation_connector_fracs(
-            circular_fracs,
+            sample_fracs,
             ease_type,
             head_eased,
             tail_eased,
@@ -2503,7 +2477,7 @@ def draw_connector_default(
         )
     ):
         circular_connector_fracs(
-            circular_fracs,
+            sample_fracs,
             ease_type,
             start_ease_frac,
             end_ease_frac,
@@ -2521,8 +2495,8 @@ def draw_connector_default(
     straight_on_flat = current_stage_tilt() == 0 and (
         (ease_type == EaseType.LINEAR and full_ease) or (head_lane == tail_lane and head_size == tail_size)
     )
-    if len(circular_fracs) > 0:
-        geometry_detail = len(circular_fracs) / quality
+    if len(sample_fracs) > 0:
+        geometry_detail = len(sample_fracs) / quality
     elif not heterogeneous_endpoints and straight_on_flat:
         geometry_detail = 0.0
     elif not heterogeneous_endpoints:
@@ -2572,27 +2546,29 @@ def draw_connector_default(
                 draw_connector_quad(layout, visual_state, normal_sprite, active_sprite, z_normal, z_active, base_a)
         return
 
+    # Adaptive sampling already chose the edges. Only uniform sampling needs a length estimate.
     path_length = inf
-    alpha_detail = alpha_range / (2 * CONNECTOR_ALPHA_ERROR)
-    minimum_span = max(
-        ceil(geometry_detail * quality) * CONNECTOR_MIN_SEGMENT_LENGTH,
-        ceil(alpha_detail * quality) * CONNECTOR_ALPHA_SEGMENT_LENGTH,
-    )
-    if not heterogeneous_endpoints and (has_transform or vertical_span * quality < minimum_span):
-        path_length = connector_span_length(
-            start_lane,
-            start_size,
-            start_travel,
-            end_lane,
-            end_size,
-            end_travel,
-            head_transform,
-            tail_transform,
-            start_interp_frac,
-            end_interp_frac,
-            has_transform=has_transform,
-            transforms_equal=transforms_equal,
+    segment_count = len(sample_fracs)
+    if segment_count == 0:
+        vertical_span = abs((end_travel - start_travel) * DynamicLayout.h_scale)
+        alpha_detail = alpha_range / (2 * CONNECTOR_ALPHA_ERROR)
+        minimum_span = max(
+            ceil(geometry_detail * quality) * CONNECTOR_MIN_SEGMENT_LENGTH,
+            ceil(alpha_detail * quality) * CONNECTOR_ALPHA_SEGMENT_LENGTH,
         )
+        if not heterogeneous_endpoints and (has_transform or vertical_span * quality < minimum_span):
+            path_length = fixed_connector_span_length(
+                start_lane,
+                start_size,
+                start_travel,
+                end_lane,
+                end_size,
+                end_travel,
+                head_transform,
+                has_transform,
+            )
+        segment_count = connector_segment_count(geometry_detail, alpha_range, quality, path_length)
+
     last_travel = start_travel
     last_lane = start_lane
     last_size = start_size
@@ -2613,9 +2589,6 @@ def draw_connector_default(
             fixed_z_active.z2 += render_cache.transform.elevation
         else:
             render_cache.prepare_transform(head_transform, tail_transform, constant_transform)
-    segment_count = connector_segment_count(geometry_detail, alpha_range, quality, path_length)
-    if len(circular_fracs) > 0:
-        segment_count = len(circular_fracs)
     if fixed_stage:
         # Advance both edges once per sample, even across gaps in the alpha gradient.
         render_cache.project_fixed_edge(start_lane, start_size, start_travel, has_transform)
@@ -2623,7 +2596,7 @@ def draw_connector_default(
         if (
             segment_count > 1
             and straight_on_flat
-            and len(circular_fracs) == 0
+            and len(sample_fracs) == 0
             and start_frac == 0
             and end_frac == 1
             and start_travel >= end_travel
@@ -2651,7 +2624,7 @@ def draw_connector_default(
     geometry_count = ceil(geometry_detail * quality)
     if (
         not heterogeneous_endpoints
-        and len(circular_fracs) == 0
+        and len(sample_fracs) == 0
         and geometry_count > CONNECTOR_CURVE_PIECE_THRESHOLD
         and geometry_count >= segment_count
     ):
@@ -2689,8 +2662,8 @@ def draw_connector_default(
         segment_size = piece_size / piece_counts[piece]
         for piece_segment in range(1, piece_counts[piece] + 1):
             segment_frac = piece_start + piece_segment * segment_size
-            if len(circular_fracs) > 0:
-                segment_frac = circular_fracs[piece_segment - 1]
+            if len(sample_fracs) > 0:
+                segment_frac = sample_fracs[piece_segment - 1]
             next_frac = lerp(start_frac, end_frac, segment_frac)
             next_elevation_frac = lerp(elevation_start_frac, elevation_end_frac, next_frac)
             next_interp_frac = constant_interp_frac
