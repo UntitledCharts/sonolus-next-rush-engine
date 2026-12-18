@@ -756,7 +756,7 @@ def init_layout():
 
     if cover and Options.stage_cover_scroll_speed_compensation != StageCoverNoteSpeedCompensation.OFF:
         target_travel = lerp(APPROACH_SCALE, 1.0, cover)
-        candidate = inverse_approach_untilted(target_travel)
+        candidate = inverse_approach_full_tilt(target_travel)
         Layout.approach_start = clamp(candidate, 0, 0.99)
 
     # Camera tilt can change each frame, but the depth at spawn stays fixed.
@@ -981,9 +981,7 @@ def refresh_layout():
 
     # All current-frame projections use the same approach slice.
     if 0.0 < tilt < 1.0:
-        DynamicLayout.slice_start, DynamicLayout.slice_spawn = approach_slice_window(
-            max(tilt, APPROACH_TILT_LERP_MIN), Layout.spawn_depth
-        )
+        DynamicLayout.slice_start, DynamicLayout.slice_spawn = approach_slice_window(tilt, Layout.spawn_depth)
 
     DynamicLayout.width_offset = (1 - tilt) * STAGE_WIDTH_MID
     DynamicLayout.safe_lane_t = (1e-4 - DynamicLayout.width_offset) / max(tilt, 1e-6)
@@ -1017,11 +1015,11 @@ def refresh_layout():
     DynamicLayout.scaled_note_h = DynamicLayout.note_h * DynamicLayout.h_scale
 
     if stage_cover_amount():
-        DynamicLayout.progress_start = inverse_approach_tilt(Layout.cover_depth)
+        DynamicLayout.progress_start = inverse_approach(Layout.cover_depth)
     else:
-        DynamicLayout.progress_start = inverse_approach_tilt(Layout.cover_depth - vanish_ext)
-    DynamicLayout.progress_cutoff = inverse_approach_tilt(Layout.cutoff_depth)
-    # An untranslated, unrotated stage has one common visible interval per frame.
+        DynamicLayout.progress_start = inverse_approach(Layout.cover_depth - vanish_ext)
+    DynamicLayout.progress_cutoff = inverse_approach(Layout.cutoff_depth)
+    # Connectors without rotation or vertical translation share these screen bounds.
     start, end = DynamicLayout.progress_start, DynamicLayout.progress_cutoff
     if DynamicLayout.rotate == 0:
         start, end = clip_progress_to_screen(start, end, DynamicLayout.t)
@@ -1049,9 +1047,9 @@ def clip_progress_to_screen(start: float, end: float, y_offset: float) -> tuple[
             progress_min = min(start, end)
             progress_max = max(start, end)
             if clipped_start != start_travel:
-                start = clamp(inverse_approach_tilt(clipped_start), progress_min, progress_max)
+                start = clamp(inverse_approach(clipped_start), progress_min, progress_max)
             if clipped_end != end_travel:
-                end = clamp(inverse_approach_tilt(clipped_end), progress_min, progress_max)
+                end = clamp(inverse_approach(clipped_end), progress_min, progress_max)
     return start, end
 
 
@@ -1060,7 +1058,7 @@ def camera_zoom_target_at(lane: float, size: float, target_lane: float, target_y
     w = Layout.field_w * FIELD_W_FACTOR * size_zoom
     t_top = Layout.field_h * FIELD_T_FACTOR
     b = Layout.field_h * FIELD_B_FACTOR
-    travel = approach_at_tilt(1 - target_y, tilt)
+    travel = approach(1 - target_y, tilt)
     target_total_lane = lane + target_lane
     return Vec2(target_total_lane * width_factor_at_tilt(travel, tilt) * w - lane * w, travel * (b - t_top) + t_top)
 
@@ -1123,49 +1121,40 @@ def inverse_approach_curve_base(approach_value: float) -> float:
     return raw
 
 
-def approach_slice_window(tilt: float, spawn_depth: float) -> tuple[float, float]:
+def approach_slice_window(tilt: float | None, spawn_depth: float) -> tuple[float, float]:
+    if tilt is None:
+        # The current frame uses the window prepared with Layout.spawn_depth.
+        return DynamicLayout.slice_start, DynamicLayout.slice_spawn
+    tilt = max(tilt, APPROACH_TILT_LERP_MIN)
     w_judge = width_factor_at_tilt(1.0, tilt)
     spawn_fraction = tilt * (1.0 - spawn_depth) / w_judge
     slice_spawn = 1.0 - spawn_fraction
     return inverse_approach_curve_base(slice_spawn), slice_spawn
 
 
-def approach_slice(progress: float, tilt: float, spawn_depth: float) -> float:
-    start, slice_spawn = approach_slice_window(tilt, spawn_depth)
-    travel = approach_curve_base(lerp(start, 1.0, progress))
-    return remap(slice_spawn, 1.0, spawn_depth, 1.0, travel)
-
-
-def inverse_approach_slice(travel: float, tilt: float, spawn_depth: float) -> float:
+def inverse_approach_slice(travel: float, tilt: float | None, spawn_depth: float) -> float:
     start, slice_spawn = approach_slice_window(tilt, spawn_depth)
     raw = remap(spawn_depth, 1.0, slice_spawn, 1.0, travel)
     return unlerp(start, 1.0, inverse_approach_curve_base(raw))
 
 
-def approach_at_tilt(progress: float, tilt: float) -> float:
-    if tilt >= 1.0:
+def approach(progress: float, tilt: float | None = None) -> float:
+    stage_tilt = current_stage_tilt() if tilt is None else tilt
+    if stage_tilt >= 1.0:
         return approach_curve_base(lerp(Layout.approach_start, 1.0, progress))
-    spawn_depth = Layout.spawn_depth
-    if tilt <= 0.0:
-        return lerp(spawn_depth, 1.0, progress)
-    if tilt < APPROACH_TILT_LERP_MIN:
-        linear = lerp(spawn_depth, 1.0, progress)
-        slice_at_floor = approach_slice(progress, APPROACH_TILT_LERP_MIN, spawn_depth)
-        return lerp(linear, slice_at_floor, tilt / APPROACH_TILT_LERP_MIN)
-    return approach_slice(progress, tilt, spawn_depth)
-
-
-def approach(progress: float) -> float:
-    tilt = current_stage_tilt()
-    if tilt >= 1.0:
-        return approach_curve_base(lerp(Layout.approach_start, 1.0, progress))
-    if tilt <= 0.0:
+    if stage_tilt <= 0.0:
         return lerp(Layout.spawn_depth, 1.0, progress)
-    travel = approach_curve_base(lerp(DynamicLayout.slice_start, 1.0, progress))
-    sliced = remap(DynamicLayout.slice_spawn, 1.0, Layout.spawn_depth, 1.0, travel)
-    if tilt < APPROACH_TILT_LERP_MIN:
+
+    start, slice_spawn = approach_slice_window(tilt, Layout.spawn_depth)
+    return _approach_on_slice(progress, stage_tilt, start, slice_spawn)
+
+
+def _approach_on_slice(progress: float, stage_tilt: float, start: float, slice_spawn: float) -> float:
+    travel = approach_curve_base(lerp(start, 1.0, progress))
+    sliced = remap(slice_spawn, 1.0, Layout.spawn_depth, 1.0, travel)
+    if stage_tilt < APPROACH_TILT_LERP_MIN:
         linear = lerp(Layout.spawn_depth, 1.0, progress)
-        return lerp(linear, sliced, tilt / APPROACH_TILT_LERP_MIN)
+        return lerp(linear, sliced, stage_tilt / APPROACH_TILT_LERP_MIN)
     return sliced
 
 
@@ -1173,33 +1162,31 @@ def judge_line_travel(y_offset: float, tilt: float | None = None) -> float:
     """Use unit depth for an unshifted judgment line on either approach curve."""
     if y_offset == 0:
         return 1.0
-    if tilt is not None:
-        return approach_at_tilt(1 - y_offset, tilt)
-    return approach(1 - y_offset)
+    return approach(1 - y_offset, tilt)
 
 
-def inverse_approach_untilted(approach_value: float) -> float:
+def inverse_approach_full_tilt(approach_value: float) -> float:
     return unlerp(Layout.approach_start, 1.0, inverse_approach_curve_base(approach_value))
 
 
-def inverse_approach_tilt(approach_value: float) -> float:
-    return inverse_approach_at_tilt(approach_value, current_stage_tilt())
-
-
-def inverse_approach_at_tilt(approach_value: float, tilt: float) -> float:
-    if tilt >= 1.0:
-        return inverse_approach_untilted(approach_value)
-    spawn_depth = Layout.spawn_depth
-    if tilt < APPROACH_TILT_LERP_MIN:
+def inverse_approach(approach_value: float, tilt: float | None = None) -> float:
+    stage_tilt = current_stage_tilt() if tilt is None else tilt
+    if stage_tilt >= 1.0:
+        return inverse_approach_full_tilt(approach_value)
+    if stage_tilt <= 0.0:
+        return clamp(unlerp(Layout.spawn_depth, 1.0, approach_value), -8.0, 8.0)
+    if stage_tilt < APPROACH_TILT_LERP_MIN:
+        # Only the blend between the linear and curved approaches needs a search.
+        start, slice_spawn = approach_slice_window(tilt, Layout.spawn_depth)
         lo = -8.0
         hi = 8.0
         for _ in range(20):
             mid = (lo + hi) / 2
-            too_low = approach_at_tilt(mid, tilt) < approach_value
+            too_low = _approach_on_slice(mid, stage_tilt, start, slice_spawn) < approach_value
             lo = mid if too_low else lo
             hi = hi if too_low else mid
         return (lo + hi) / 2
-    return inverse_approach_slice(approach_value, tilt, spawn_depth)
+    return inverse_approach_slice(approach_value, tilt, Layout.spawn_depth)
 
 
 def _compute_conservative_progress_bounds() -> Interval:
@@ -1227,14 +1214,14 @@ def _compute_conservative_progress_bounds() -> Interval:
             # Use the minimum tilt for extending the stage so notes spawn before they can become visible.
             vanish_ext = (1 - STAGE_TILT_VANISH_MIN) * STAGE_WIDTH_MID / STAGE_TILT_VANISH_MIN
             lower = inverse_approach_slice(APPROACH_SCALE - vanish_ext, STAGE_TILT_VANISH_MIN, APPROACH_SCALE)
-        # The untilted bound covers the end cutoff for all tilt values.
+        # Past the judgment line, the flat stage gives the largest progress at the cutoff.
         upper = max(1.0, (Layout.cutoff_depth - spawn_depth) / (1 - spawn_depth))
     else:
         vanish_tilt = max(fixed_tilt, STAGE_TILT_VANISH_MIN)
         vanish_ext = (1 - vanish_tilt) * STAGE_WIDTH_MID / vanish_tilt
         start_depth = Layout.cover_depth if stage_cover_amount() else Layout.cover_depth - vanish_ext
-        lower = inverse_approach_at_tilt(start_depth, fixed_tilt)
-        upper = inverse_approach_at_tilt(Layout.cutoff_depth, fixed_tilt)
+        lower = inverse_approach(start_depth, fixed_tilt)
+        upper = inverse_approach(Layout.cutoff_depth, fixed_tilt)
     # Spawn early enough for note geometry, arrows, and attachments.
     lower = min(lower, -3.0)
     upper = max(upper, 3.0)
