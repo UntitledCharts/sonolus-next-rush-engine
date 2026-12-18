@@ -5,7 +5,7 @@ from sonolus.script.sprite import Sprite
 from sekai.lib.layer import get_z, layers
 from sekai.lib.layout import (
     StageScreenTransform,
-    approach,
+    judge_line_travel,
     layout_slot_effect,
     layout_slot_glow_effect,
     transformed_vec_at,
@@ -29,7 +29,7 @@ def draw_slot_glow_effect(
     height = unlerp_clamped(1, 0.8, progress)
     layout = transform.transform_billboard(
         layout_slot_glow_effect(lane, size, height, y_offset=y_offset),
-        transformed_vec_at(lane, approach(1 - y_offset)),
+        transformed_vec_at(lane, judge_line_travel(y_offset)),
     )
     z = get_z(layers.slot_glow_effect, start_time, lane, elevation=transform.elevation, invert_time=True)
     a = lerp(1, 0, progress)

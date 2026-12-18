@@ -47,6 +47,7 @@ from sekai.lib.layout import (
     get_alpha,
     identity_stage_transform,
     iter_slot_lanes,
+    judge_line_travel,
     layout_circular_effect,
     layout_linear_effect,
     layout_slide_connector_segment,
@@ -2888,7 +2889,7 @@ def update_linear_connector_particle(
     if not Options.note_effect_enabled:
         return
     layout = transform.transform_billboard(
-        layout_linear_effect(lane, shear=0, y_offset=y_offset), transformed_vec_at(lane, approach(1 - y_offset))
+        layout_linear_effect(lane, shear=0, y_offset=y_offset), transformed_vec_at(lane, judge_line_travel(y_offset))
     )
     particle = +Particle
     if replace or handle.id == 0:
@@ -2919,7 +2920,7 @@ def spawn_linear_connector_trail_particle(
     if not Options.note_effect_enabled:
         return
     layout = transform.transform_billboard(
-        layout_linear_effect(lane, shear=0, y_offset=y_offset), transformed_vec_at(lane, approach(1 - y_offset))
+        layout_linear_effect(lane, shear=0, y_offset=y_offset), transformed_vec_at(lane, judge_line_travel(y_offset))
     )
     particle = +Particle
     base_kind = get_connector_base_kind(kind)
@@ -2963,7 +2964,7 @@ def spawn_connector_slot_particles(
     for slot_lane in iter_slot_lanes(lane, size):
         layout = transform.transform_billboard(
             layout_linear_effect(slot_lane, shear=0, y_offset=y_offset),
-            transformed_vec_at(slot_lane, approach(1 - y_offset)),
+            transformed_vec_at(slot_lane, judge_line_travel(y_offset)),
         )
         particle.spawn(layout, duration=0.5 / Options.effect_animation_speed)
 
@@ -2993,7 +2994,7 @@ def draw_connector_slot_glow_effect(
     height = (3.25 + (cos((time() - start_time) * 8 * pi) + 1) / 2) / 4.25
     layout = transform.transform_billboard(
         layout_slot_glow_effect(lane, size, height, y_offset=y_offset),
-        transformed_vec_at(lane, approach(1 - y_offset)),
+        transformed_vec_at(lane, judge_line_travel(y_offset)),
     )
     z = get_z(layers.slot_glow_effect, start_time, lane, elevation=transform.elevation, invert_time=True)
     a = remap_clamped(start_time, start_time + 0.25, 0.0, 0.3, time())

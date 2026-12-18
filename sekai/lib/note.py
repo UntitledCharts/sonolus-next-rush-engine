@@ -58,6 +58,7 @@ from sekai.lib.layout import (
     get_alpha,
     hidden_amount,
     iter_slot_lanes,
+    judge_line_travel,
     layout_circular_effect,
     layout_flick_arrow,
     layout_flick_arrow_fallback,
@@ -955,7 +956,7 @@ def play_note_hit_effects(
 
     particles = get_note_particles(kind, direction, style)
     if Options.note_effect_enabled:
-        anchor = transformed_vec_at(lane, approach(1 - y_offset))
+        anchor = transformed_vec_at(lane, judge_line_travel(y_offset))
         if particles.linear.is_available:
             layout = layout_linear_effect(lane, shear=0, y_offset=y_offset)
             particles.linear.spawn(

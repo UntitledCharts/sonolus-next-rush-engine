@@ -289,8 +289,9 @@ def elevation_projection(camera: LayoutTransform, elevation: float) -> StageScre
     return result
 
 
-def stage_rotation_pivot(camera: LayoutTransform, judge_depth: float) -> Vec2:
-    basis_depth = lerp(judge_depth, 0.0, camera.stage_tilt)
+def stage_rotation_pivot(camera: LayoutTransform) -> Vec2:
+    # Both approach curves place the judgment line at depth 1 for every tilt.
+    basis_depth = 1.0 - camera.stage_tilt
     return Vec2(
         camera.x_translate,
         basis_depth * camera.h_scale + camera.t,
@@ -305,11 +306,17 @@ def known_rotation_center(center: StageRotationCenter) -> StageRotationCenter:
     return result
 
 
+def centered_judge_line_lift(camera: LayoutTransform) -> float:
+    base_t = Layout.field_h * FIELD_T_FACTOR
+    base_h = Layout.field_h * FIELD_B_FACTOR - base_t
+    return camera.h_scale * (1.0 + base_t / base_h)
+
+
 def rotation_center_fixed_point(
-    camera: LayoutTransform, travel: float, center_lift: float, anchor_weight: float, center: StageRotationCenter
+    camera: LayoutTransform, center_lift: float, anchor_weight: float, center: StageRotationCenter
 ) -> Vec2:
     """Return a rotation center on lane 0's axis that ignores elevation."""
-    y = travel * camera.h_scale + camera.t
+    y = camera.h_scale + camera.t
     if center == StageRotationCenter.SCREEN_CENTER:
         # Where the CENTER anchor puts the judge line, with the anchor's own shift undone.
         y -= (1 - anchor_weight) * center_lift
@@ -340,7 +347,6 @@ class RotationCenterTerms(Record):
 
 def rotation_center_terms(
     camera: LayoutTransform,
-    travel: float,
     width: float,
     mask_lane: float,
     start: StageRotationCenter,
@@ -362,17 +368,17 @@ def rotation_center_terms(
         if start_mask:
             mask_weight = 1.0
         else:
-            fixed @= rotation_center_fixed_point(camera, travel, center_lift, anchor_weight, start)
+            fixed @= rotation_center_fixed_point(camera, center_lift, anchor_weight, start)
     elif start_mask:
         mask_weight = 1.0 - progress
-        fixed @= rotation_center_fixed_point(camera, travel, center_lift, anchor_weight, end) * progress
+        fixed @= rotation_center_fixed_point(camera, center_lift, anchor_weight, end) * progress
     elif end_mask:
         mask_weight = progress
-        fixed @= rotation_center_fixed_point(camera, travel, center_lift, anchor_weight, start) * (1.0 - progress)
+        fixed @= rotation_center_fixed_point(camera, center_lift, anchor_weight, start) * (1.0 - progress)
     else:
         fixed @= lerp(
-            rotation_center_fixed_point(camera, travel, center_lift, anchor_weight, start),
-            rotation_center_fixed_point(camera, travel, center_lift, anchor_weight, end),
+            rotation_center_fixed_point(camera, center_lift, anchor_weight, start),
+            rotation_center_fixed_point(camera, center_lift, anchor_weight, end),
             progress,
         )
     if x_offset != 0.0 or y_offset != 0.0:
@@ -381,7 +387,7 @@ def rotation_center_terms(
         mask_weight=mask_weight,
         mask=Vec2(
             mask_lane * width * camera.w_scale + camera.x_translate,
-            travel * camera.h_scale + camera.t,
+            camera.h_scale + camera.t,
         ).rotate(-camera.rotate),
         fixed=fixed,
     )
@@ -401,23 +407,19 @@ def compute_stage_transform(
     rotation_center_x_offset: float = 0.0,
     rotation_center_y_offset: float = 0.0,
 ) -> StageTransform:
-    travel = approach_at_tilt(1.0, camera.stage_tilt)
     projection = elevation_projection(camera, elevation)
-    base_t = Layout.field_h * FIELD_T_FACTOR
-    base_h = Layout.field_h * FIELD_B_FACTOR - base_t
-    center_judge_y = camera.h_scale * (travel + base_t / base_h)
+    center_judge_y = centered_judge_line_lift(camera)
     offset = Vec2(
         x_lane_translate * camera.w_scale,
         y_lane_translate * camera.w_scale - center_weight * center_judge_y,
     ).rotate(-camera.rotate)
-    pivot = projection.apply(stage_rotation_pivot(camera, travel))
+    pivot = projection.apply(stage_rotation_pivot(camera))
     tx = offset.x
     ty = offset.y
     if stage_rotate != 0.0:
-        width = width_factor_at_tilt(travel, camera.stage_tilt)
+        width = width_factor_at_tilt(1.0, camera.stage_tilt)
         center = rotation_center_terms(
             camera,
-            travel,
             width,
             mask_lane,
             rotation_center,
@@ -551,7 +553,6 @@ class ElevationProjectionPreparation(Record):
     sn: float
     amount_limit: float
     shift_factor: float
-    travel: float
     width: float
     center_judge_y: float
     pivot: Vec2
@@ -566,12 +567,9 @@ class ElevationProjectionPreparation(Record):
         if self.tilt > 0:
             self.amount_limit = -camera.h_scale / self.tilt
         self.shift_factor = (1 - self.tilt) * STAGE_WIDTH_MID - self.tilt * camera.t / camera.h_scale
-        self.travel = approach_at_tilt(1.0, camera.stage_tilt)
-        self.width = width_factor_at_tilt(self.travel, camera.stage_tilt)
-        base_t = Layout.field_h * FIELD_T_FACTOR
-        base_h = Layout.field_h * FIELD_B_FACTOR - base_t
-        self.center_judge_y = camera.h_scale * (self.travel + base_t / base_h)
-        self.pivot @= stage_rotation_pivot(camera, self.travel)
+        self.width = width_factor_at_tilt(1.0, camera.stage_tilt)
+        self.center_judge_y = centered_judge_line_lift(camera)
+        self.pivot @= stage_rotation_pivot(camera)
 
     def at(self, elevation: float) -> StageScreenTransform:
         amount = elevation * self.w_scale * self.tilt_factor
@@ -605,7 +603,6 @@ class StageTransformPreparation(Record):
         self.sn = sin(params.stage_rotate)
         self.rotation_center @= rotation_center_terms(
             camera,
-            shared.travel,
             shared.width,
             params.mask_lane,
             params.rotation_center,
@@ -1155,6 +1152,15 @@ def approach(progress: float) -> float:
     return sliced
 
 
+def judge_line_travel(y_offset: float, tilt: float | None = None) -> float:
+    """Use unit depth for an unshifted judgment line on either approach curve."""
+    if y_offset == 0:
+        return 1.0
+    if tilt is not None:
+        return approach_at_tilt(1 - y_offset, tilt)
+    return approach(1 - y_offset)
+
+
 def inverse_approach_untilted(approach_value: float) -> float:
     return unlerp(Layout.approach_start, 1.0, inverse_approach_curve_base(approach_value))
 
@@ -1335,14 +1341,14 @@ def layout_sekai_stage() -> Quad:
 
 def layout_stage_lane_by_edges(l: float, r: float, y_offset: float = 0.0) -> Quad:
     return perspective_rect(
-        l=l, r=r, t=DynamicLayout.stage_lane_t, b=DynamicLayout.stage_lane_b, travel=approach(1 - y_offset)
+        l=l, r=r, t=DynamicLayout.stage_lane_t, b=DynamicLayout.stage_lane_b, travel=judge_line_travel(y_offset)
     )
 
 
 def layout_particle_lane(
     lane: float, size: float, y_offset: float = 0.0, *, extend_down: bool = True, compensate_overshoot: bool = True
 ) -> Quad:
-    travel = approach(1 - y_offset)
+    travel = judge_line_travel(y_offset)
     top = max(tilt_depth(DynamicLayout.lane_t, travel), DynamicLayout.safe_lane_t)
     bottom = DynamicLayout.lane_b
     if extend_down:
@@ -1570,7 +1576,7 @@ def layout_flick_arrow_fallback(
 
 
 def layout_slot_effect(lane: float, y_offset: float = 0.0) -> Quad:
-    travel = approach(1 - y_offset)
+    travel = judge_line_travel(y_offset)
     nh = DynamicLayout.note_h
     return perspective_rect(
         l=lane - 0.5,
@@ -1583,7 +1589,7 @@ def layout_slot_effect(lane: float, y_offset: float = 0.0) -> Quad:
 
 def layout_slot_glow_effect(lane: float, size: float, height: float, y_offset: float = 0.0) -> Quad:
     s = 1 + 0.25 * Options.slot_effect_size
-    travel = approach(1 - y_offset)
+    travel = judge_line_travel(y_offset)
     h = 4.25 * DynamicLayout.w_scale * Options.slot_effect_size * tilt_width_factor(travel)
     up = Vec2(0, h).rotate(-DynamicLayout.rotate)
     l_min = transformed_vec_at(lane - size, travel)
@@ -1600,7 +1606,7 @@ def layout_slot_glow_effect(lane: float, size: float, height: float, y_offset: f
 
 def layout_linear_effect(lane: float, shear: float, y_offset: float = 0.0) -> Quad:
     w = Options.note_effect_size
-    travel = approach(1 - y_offset)
+    travel = judge_line_travel(y_offset)
     bl = transformed_vec_at(lane - w, travel)
     br = transformed_vec_at(lane + w, travel)
     up = (br - bl).rotate(pi / 2) + (shear + 0.125 * lane) * (br - bl) / 2
@@ -1614,7 +1620,7 @@ def layout_linear_effect(lane: float, shear: float, y_offset: float = 0.0) -> Qu
 
 def layout_rotated_linear_effect(lane: float, shear: float, y_offset: float = 0.0) -> Quad:
     w = Options.note_effect_size
-    travel = approach(1 - y_offset)
+    travel = judge_line_travel(y_offset)
     bl = transformed_vec_at(lane - w, travel)
     br = transformed_vec_at(lane + w, travel)
     up = (br - bl).orthogonal()
@@ -1627,7 +1633,7 @@ def layout_rotated_linear_effect(lane: float, shear: float, y_offset: float = 0.
 
 
 def layout_circular_effect(lane: float, w: float, h: float, y_offset: float = 0.0) -> Quad:
-    travel = approach(1 - y_offset)
+    travel = judge_line_travel(y_offset)
     width = tilt_width_factor(travel)
     w *= Options.note_effect_size * width
     h *= Options.note_effect_size * DynamicLayout.w_scale / DynamicLayout.h_scale
@@ -1646,7 +1652,7 @@ def layout_circular_effect(lane: float, w: float, h: float, y_offset: float = 0.
 
 
 def layout_tick_effect(lane: float, y_offset: float = 0.0) -> Quad:
-    travel = approach(1 - y_offset)
+    travel = judge_line_travel(y_offset)
     w = 4 * DynamicLayout.w_scale * Options.note_effect_size * tilt_width_factor(travel)
     center = transformed_vec_at(lane, travel)
     rot = -DynamicLayout.rotate
@@ -1886,7 +1892,7 @@ def compute_hitbox(
     stage_transform: StageScreenTransform,
 ) -> Hitbox:
     tilt = transform.stage_tilt
-    travel = approach_at_tilt(1 - y_offset, tilt)
+    travel = judge_line_travel(y_offset, tilt)
     width_factor = width_factor_at_tilt(travel, tilt)
     l_x = (lane - size) * width_factor * transform.w_scale + transform.x_translate
     r_x = (lane + size) * width_factor * transform.w_scale + transform.x_translate

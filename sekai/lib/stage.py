@@ -33,7 +33,6 @@ from sekai.lib.layout import (
     StageTransform,
     StageTransformAnchor,
     StageTransformParams,
-    approach,
     camera_layout_transform_at_time,
     compute_hitbox,
     compute_stage_transform_at_elevation,
@@ -41,6 +40,7 @@ from sekai.lib.layout import (
     current_stage_tilt,
     hidden_amount,
     identity_stage_transform,
+    judge_line_travel,
     layout_full_width_stage_cover,
     layout_hidden_cover,
     layout_particle_lane,
@@ -1204,7 +1204,7 @@ def draw_dynamic_stage(
     w_default = judge_line_style_weight(judge_line_style, JudgeLineStyle.DEFAULT)
     w_single_line = judge_line_style_weight(judge_line_style, JudgeLineStyle.SINGLE_LINE)
 
-    travel = approach(1 - y_offset)
+    travel = judge_line_travel(y_offset)
     nh = DynamicLayout.note_h
     l = lane - width
     r = lane + width
@@ -1235,9 +1235,8 @@ def draw_dynamic_stage(
     f = JUDGE_LINE_BORDER_FACTOR
 
     # Borders and dividers share lane depths. Only their top edges widen with tilt.
-    lane_travel = approach(1.0)
-    lane_bottom = tilt_depth(DynamicLayout.stage_lane_b, lane_travel)
-    lane_top = tilt_depth(DynamicLayout.stage_lane_t, lane_travel)
+    lane_bottom = tilt_depth(DynamicLayout.stage_lane_b, 1.0)
+    lane_top = tilt_depth(DynamicLayout.stage_lane_t, 1.0)
 
     def lane_strip(left: float, right: float, top_left: float, top_right: float) -> Quad:
         return Quad(
@@ -1575,7 +1574,7 @@ def draw_fallback_stage(
     judge_line_style = normalize_transition(judge_line_style)
     w_default = judge_line_style_weight(judge_line_style, JudgeLineStyle.DEFAULT)
     w_single_line = judge_line_style_weight(judge_line_style, JudgeLineStyle.SINGLE_LINE)
-    travel = approach(1 - y_offset)
+    travel = judge_line_travel(y_offset)
     nh = DynamicLayout.note_h
     l = lane - width
     r = lane + width
