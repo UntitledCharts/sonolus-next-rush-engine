@@ -69,10 +69,12 @@ from sekai.lib.layout import (
     layout_rotated_linear_effect,
     layout_tick,
     layout_tick_effect,
+    note_body_is_offscreen,
     preempt_time,
     transformed_vec_at,
 )
 from sekai.lib.level_config import LevelConfig
+from sekai.lib.note_geometry import visual_screen_transform
 from sekai.lib.note_style import NoteStyle, NoteVisualFamily
 from sekai.lib.options import Options, ScoreMode, VibrateMode
 from sekai.lib.particle import (
@@ -421,7 +423,7 @@ def draw_visual_note(note: BaseNote | WatchBaseNote):
         return
     if time() < note.visual_start_time:
         return
-    if is_head(note.kind) and time() > note.target_time:
+    if time() > note.target_time and is_head(note.kind):
         return
     if group_hide_notes(note.timescale_group):
         return
@@ -451,7 +453,7 @@ def draw_visual_note(note: BaseNote | WatchBaseNote):
         )
 
     if note.has_stage_transform():
-        draw(note.visual_stage_transform().to_screen_transform())
+        draw(visual_screen_transform(note))
     else:
         draw(IDENTITY_STAGE_SCREEN_TRANSFORM)
 
@@ -691,25 +693,23 @@ def draw_note_body(
 ):
     if sprites.middle.id < 0:
         return
+    # Fallback sets only have a middle sprite.
+    sliced = sprites.left.id >= 0
+    if sliced and note_body_is_offscreen(lane, size, travel, transform):
+        return
     a = min(get_alpha(target_time) * note_alpha, 1.0)
     z = get_z(get_note_body_layer(kind), time=target_time, lane=lane, elevation=transform.elevation)
 
-    def place(q):
-        return transform.transform_quad(q)
-
-    match sprites.render_type:
-        case BodyRenderType.NORMAL | BodyRenderType.SLIM:
-            left_layout, middle_layout, right_layout = layout_note_body(
-                lane, size, travel, slim=sprites.render_type == BodyRenderType.SLIM
-            )
-            sprites.left.draw(place(left_layout), z=z.tuple, a=a)
-            sprites.middle.draw(place(middle_layout), z=z.tuple, a=a)
-            sprites.right.draw(place(right_layout), z=z.tuple, a=a)
-        case BodyRenderType.NORMAL_FALLBACK | BodyRenderType.SLIM_FALLBACK:
-            layout = layout_note_body_fallback(
-                lane, size, travel, slim=sprites.render_type == BodyRenderType.SLIM_FALLBACK
-            )
-            sprites.middle.draw(place(layout), z=z.tuple, a=a)
+    if sliced:
+        left_layout, middle_layout, right_layout = layout_note_body(
+            lane, size, travel, transform, slim=sprites.render_type == BodyRenderType.SLIM
+        )
+        sprites.left.draw(left_layout, z=z.tuple, a=a)
+        sprites.middle.draw(middle_layout, z=z.tuple, a=a)
+        sprites.right.draw(right_layout, z=z.tuple, a=a)
+    else:
+        layout = layout_note_body_fallback(lane, size, travel, slim=sprites.render_type == BodyRenderType.SLIM_FALLBACK)
+        sprites.middle.draw(transform.transform_quad(layout), z=z.tuple, a=a)
 
 
 def draw_note_tick(
@@ -734,9 +734,9 @@ def draw_note_arrow(
     transform: StageScreenTransform,
     note_alpha: float,
 ):
-    sprite = sprites.get_sprite(size, direction)
-    if sprite.id < 0:
+    if sprites.up[0].id < 0:
         return
+    sprite = sprites.get_sprite(size, direction)
     match direction:
         case _ if Options.marker_animation:
             period = 0.5

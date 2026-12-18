@@ -107,6 +107,7 @@ class DynamicLayout:
     # Current-frame projection rotates by the negative of the camera angle.
     camera_cos: float
     camera_sin: float
+    screen_y_extent: float
     rotation_pivot: Vec2
     center_lift: float
     stage_tilt: float
@@ -194,16 +195,19 @@ class StageScreenTransform(Record):
             rotation @= Vec2(1, 0)
         return rotation
 
-    def transform_billboard(self, q: QuadLike, anchor: Vec2, *, rotation: Vec2 | None = None) -> Quad:
-        """Transform a decoration's anchor and rotate the decoration without changing its size."""
-        if (
+    def is_static_identity(self) -> bool:
+        return (
             is_static_true(self.a00 == 1)
             and is_static_false(self.a01)
             and is_static_false(self.a02)
             and is_static_false(self.a10)
             and is_static_true(self.a11 == 1)
             and is_static_false(self.a12)
-        ):
+        )
+
+    def transform_billboard(self, q: QuadLike, anchor: Vec2, *, rotation: Vec2 | None = None) -> Quad:
+        """Transform a decoration's anchor and rotate the decoration without changing its size."""
+        if self.is_static_identity():
             return Quad(bl=+q.bl, br=+q.br, tl=+q.tl, tr=+q.tr)
         if rotation is None:
             rotation = self.billboard_rotation()
@@ -1029,6 +1033,8 @@ def refresh_layout():
 
     DynamicLayout.camera_cos = cos(-DynamicLayout.rotate)
     DynamicLayout.camera_sin = sin(-DynamicLayout.rotate)
+    # Project the viewport onto the unrotated camera y axis.
+    DynamicLayout.screen_y_extent = abs(DynamicLayout.camera_cos) + aspect_ratio() * abs(DynamicLayout.camera_sin)
     current = current_layout_transform()
     DynamicLayout.rotation_pivot @= stage_rotation_pivot(current)
     DynamicLayout.center_lift = centered_judge_line_lift(current)
@@ -1307,6 +1313,11 @@ def rotate_with_camera(v: Vec2) -> Vec2:
     )
 
 
+def lerp_point(start: Vec2, end: Vec2, frac: float) -> Vec2:
+    # Scalar lerps compile to native Lerp instructions.
+    return Vec2(lerp(start.x, end.x, frac), lerp(start.y, end.y, frac))
+
+
 def transform_vec(v: Vec2) -> Vec2:
     return rotate_with_camera(
         Vec2(
@@ -1456,33 +1467,57 @@ def layout_fallback_judge_line() -> Quad:
     return perspective_rect(l=-6, r=6, t=1 - nh, b=1 + nh)
 
 
+def note_body_is_offscreen(lane: float, size: float, travel: float, transform: StageScreenTransform) -> bool:
+    # The project skins stretch the height by 2.325 and extend each tip by 1.58 edge widths.
+    tilt = current_stage_tilt()
+    if transform.is_static_identity():
+        half_y = 2.5 * abs(lerp(1.0, travel, tilt)) * abs(DynamicLayout.scaled_note_h)
+        return abs(travel * DynamicLayout.h_scale + DynamicLayout.t) > DynamicLayout.screen_y_extent + half_y
+
+    # After camera rotation the sum of the half-extents bounds either coordinate.
+    half_width = max(0.0, size - Options.note_margin) + 2 * NOTE_EDGE_W
+    if tilt == 0:
+        radius = half_width * STAGE_WIDTH_MID * DynamicLayout.w_scale + 2.5 * abs(DynamicLayout.scaled_note_h)
+    else:
+        # Allow for the change in perspective across the body before either rotation.
+        height_scale = 2.5 * abs(lerp(1.0, travel, tilt))
+        half_y = height_scale * abs(DynamicLayout.scaled_note_h)
+        width_change = height_scale * DynamicLayout.note_h * tilt
+        half_x = half_width * abs(tilt_width_factor(travel)) + (abs(lane) + half_width) * width_change
+        radius = half_x * DynamicLayout.w_scale + half_y
+    center = transform.apply(transformed_vec_at(lane, travel))
+    if abs(center.y) > 1 + radius * (abs(transform.a10) + abs(transform.a11)):
+        return True
+    return abs(center.x) > aspect_ratio() + radius * (abs(transform.a00) + abs(transform.a01))
+
+
 def layout_note_body_by_edges(l: float, r: float, h: float, travel: float):
     return perspective_rect(l=l, r=r, t=1 - h, b=1 + h, travel=travel)
 
 
-def layout_note_body_slices_by_edges(
-    l: float, r: float, h: float, edge_w: float, travel: float
+def layout_note_body(
+    lane: float, size: float, travel: float, transform: StageScreenTransform, *, slim: bool
 ) -> tuple[Quad, Quad, Quad]:
-    m = (l + r) / 2
+    l = lane - size + Options.note_margin
+    r = lane + size - Options.note_margin
     if r < l:
-        # Make the note 0 width; shouldn't normally happen, but in case, we want to handle it gracefully
-        l = r = m
-    ml = min(l + edge_w, m)
-    mr = max(r - edge_w, m)
-    return (
-        layout_note_body_by_edges(l=l, r=ml, h=h, travel=travel),
-        layout_note_body_by_edges(l=ml, r=mr, h=h, travel=travel),
-        layout_note_body_by_edges(l=mr, r=r, h=h, travel=travel),
+        l = r = lane
+
+    # At each depth the screen position is affine in lane, so split the projected body.
+    body = transform.transform_quad(layout_note_body_by_edges(l=l, r=r, h=DynamicLayout.note_h, travel=travel))
+    edge_w = NOTE_SLIM_EDGE_W if slim else NOTE_EDGE_W
+    frac = edge_w / max(r - l, 2 * edge_w)
+
+    middle = Quad(
+        bl=lerp_point(body.bl, body.br, frac),
+        tl=lerp_point(body.tl, body.tr, frac),
+        tr=lerp_point(body.tl, body.tr, 1 - frac),
+        br=lerp_point(body.bl, body.br, 1 - frac),
     )
-
-
-def layout_note_body(lane: float, size: float, travel: float, *, slim: bool) -> tuple[Quad, Quad, Quad]:
-    return layout_note_body_slices_by_edges(
-        l=lane - size + Options.note_margin,
-        r=lane + size - Options.note_margin,
-        h=DynamicLayout.note_h,
-        edge_w=NOTE_SLIM_EDGE_W if slim else NOTE_EDGE_W,
-        travel=travel,
+    return (
+        Quad(bl=body.bl, tl=body.tl, tr=middle.tl, br=middle.bl),
+        middle,
+        Quad(bl=middle.br, tl=middle.tr, tr=body.tr, br=body.br),
     )
 
 

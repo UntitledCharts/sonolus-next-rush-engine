@@ -10,6 +10,7 @@ from sekai.lib.layout import (
     LayoutTransform,
     NoteElevationPreparation,
     NoteStageParams,
+    StageScreenTransform,
     StageTransform,
     StageTransformParams,
     blend_stage_transform,
@@ -84,6 +85,20 @@ def visual_stage_transform(note: BaseNote | WatchBaseNote) -> StageTransform:
             )
     else:
         result @= _basic_visual_stage_transform(note)
+    return result
+
+
+def visual_screen_transform(note: BaseNote | WatchBaseNote) -> StageScreenTransform:
+    # Compose the camera-pivot case directly, while the projection is known to be identity.
+    result = +StageScreenTransform
+    if (
+        not note.is_attached
+        and note.stage_ref.index > 0
+        and note.stage_ref.get().props.uses_camera_pivot(note.elevation)
+    ):
+        result @= note.stage_ref.get().props.camera_transform().to_screen_transform()
+    else:
+        result @= visual_stage_transform(note).to_screen_transform()
     return result
 
 
