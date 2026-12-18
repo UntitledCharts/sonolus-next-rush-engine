@@ -3,10 +3,8 @@ from enum import IntEnum, auto
 from math import ceil
 from typing import TYPE_CHECKING, Literal, TypeIs, assert_never, cast
 
-from sonolus.script.archetype import EntityRef, HapticType, PlayArchetype, WatchArchetype, get_archetype_by_name
-from sonolus.script.array import Dim
+from sonolus.script.archetype import HapticType, PlayArchetype, WatchArchetype, get_archetype_by_name
 from sonolus.script.bucket import Bucket, Judgment
-from sonolus.script.containers import VarArray
 from sonolus.script.easing import ease_in_cubic
 from sonolus.script.effect import Effect
 from sonolus.script.interval import lerp, unlerp_clamped
@@ -73,7 +71,6 @@ from sekai.lib.layout import (
     layout_tick,
     layout_tick_effect,
     note_body_is_offscreen,
-    preempt_time,
     transformed_vec_at,
 )
 from sekai.lib.level_config import LevelConfig
@@ -100,9 +97,8 @@ from sekai.lib.slot_effect import (
     SLOT_GLOW_EFFECT_DURATION,
     draw_slot_effect,
 )
-from sekai.lib.timescale import group_force_note_speed, group_hide_notes, locate_target, timescale_group_archetype
+from sekai.lib.timescale import group_hide_notes, locate_target, timescale_group_archetype
 from sekai.lib.timescale_consumer import note_visual_progress
-from sekai.lib.timescale_visibility import VisibilitySource, get_sources_visual_spawn_time, group_index
 
 if TYPE_CHECKING:
     from sekai.play.note import BaseNote
@@ -336,28 +332,6 @@ def mirror_flick_direction(direction: FlickDirection) -> FlickDirection:
             return FlickDirection.DOWN_LEFT
         case _:
             assert_never(direction)
-
-
-def get_visual_spawn_time(
-    timescale_group: int | EntityRef,
-    target_time: float,
-    offset_min: float = 0.0,
-    offset_max: float = 0.0,
-):
-    force_speed = group_force_note_speed(timescale_group)
-    sources = VarArray[VisibilitySource, Dim[4]].new()
-    sources.append(
-        VisibilitySource(
-            group_index(timescale_group),
-            target_time,
-            locate_target(timescale_group, target_time),
-            preempt_time(force_speed),
-            offset_min,
-            offset_max,
-            False,
-        )
-    )
-    return get_sources_visual_spawn_time(sources, target_time)
 
 
 def get_attach_frac_for_note(

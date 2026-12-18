@@ -899,11 +899,6 @@ def group_visibility_end_before(group: int | EntityRef, end: float) -> float:
     return marker.previous_note_visibility_end
 
 
-def group_force_note_speed(group: int | EntityRef) -> float:
-    index = _group_index(group)
-    return timescale_group_archetype().at(index).force_note_speed if index > 0 else 0.0
-
-
 def group_preempt_time(group: int | EntityRef) -> float:
     index = _group_index(group)
     return timescale_group_archetype().at(index).effective_preempt if index > 0 else Layout.default_preempt

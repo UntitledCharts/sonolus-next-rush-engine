@@ -1,17 +1,14 @@
 from math import inf
 
-from sonolus.script.archetype import EntityRef
 from sonolus.script.array import Dim
 from sonolus.script.containers import VarArray
 from sonolus.script.interval import Interval
 from sonolus.script.record import Record
 
 from sekai.lib.ease import EaseType, is_in_step_ease
-from sekai.lib.layout import conservative_progress_bounds
 from sekai.lib.options import Options
 from sekai.lib.timescale import (
     DISTANCE_LIMIT,
-    MIN_START_TIME,
     TargetPosition,
     _require_group,
     _scroll_speed,
@@ -554,12 +551,3 @@ def first_visible(
         # Apply all markers at this boundary before searching the next interval.
         anchor = piece_end
     return inf
-
-
-def get_sources_visual_spawn_time(sources: VarArray[VisibilitySource, Dim[4]], latest: float) -> float:
-    bounds = conservative_progress_bounds()
-    return first_visible(sources, bounds.start, bounds.end, MIN_START_TIME, latest)
-
-
-def group_index(group: int | EntityRef) -> int:
-    return group.index if isinstance(group, EntityRef) else group
