@@ -67,6 +67,8 @@ from sekai.lib.layout import (
     layout_note_body_fallback,
     layout_particle_lane,
     layout_rotated_linear_effect,
+    layout_slot_effect,
+    layout_slot_glow_effect,
     layout_tick,
     layout_tick_effect,
     note_body_is_offscreen,
@@ -96,7 +98,6 @@ from sekai.lib.slot_effect import (
     SLOT_EFFECT_DURATION,
     SLOT_GLOW_EFFECT_DURATION,
     draw_slot_effect,
-    draw_slot_glow_effect,
 )
 from sekai.lib.timescale import group_force_note_speed, group_hide_notes, locate_target, timescale_group_archetype
 from sekai.lib.timescale_consumer import note_visual_progress
@@ -1143,20 +1144,20 @@ def draw_tutorial_note_slot_effects(
                 start_time=start_time,
                 end_time=start_time + SLOT_EFFECT_DURATION / Options.effect_animation_speed,
                 lane=slot_lane,
-                transform=IDENTITY_STAGE_SCREEN_TRANSFORM,
+                layout=layout_slot_effect(slot_lane, 1.0),
             )
     slot_glow_sprite = sprite_set.slot_glow
     if (
         slot_glow_sprite.is_available
         and time() < start_time + SLOT_GLOW_EFFECT_DURATION / Options.effect_animation_speed
     ):
-        draw_slot_glow_effect(
+        draw_slot_effect(
             sprite=slot_glow_sprite,
             start_time=start_time,
             end_time=start_time + SLOT_GLOW_EFFECT_DURATION / Options.effect_animation_speed,
             lane=lane,
-            size=size,
-            transform=IDENTITY_STAGE_SCREEN_TRANSFORM,
+            layout=layout_slot_glow_effect(lane, 1.0, size, 1.0),
+            glow=True,
         )
 
 

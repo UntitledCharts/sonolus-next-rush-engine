@@ -97,8 +97,21 @@ class Layout:
     initial_background: Quad
 
 
+class CameraInfo(Record):
+    lane: float
+    size: float
+    zoom: float
+    zoom_target_lane: float  # lane-space, for the preview timeline marker only
+    zoom_target: Vec2  # screen-space zoom target
+    zoom_anchor: Vec2  # screen-space anchor (encodes the vertical align)
+    rotate: float
+    stage_tilt: float
+
+
 @level_memory
 class DynamicLayout:
+    camera: CameraInfo
+    camera_version: int
     camera_cursor: EntityRef[Any]
     t: float
     w_scale: float
@@ -127,18 +140,7 @@ class DynamicLayout:
     lane_b: float
     stage_lane_t: float
     stage_lane_b: float
-    fixed_layout_ready: bool
-
-
-class CameraInfo(Record):
-    lane: float
-    size: float
-    zoom: float
-    zoom_target_lane: float  # lane-space, for the preview timeline marker only
-    zoom_target: Vec2  # screen-space zoom target
-    zoom_anchor: Vec2  # screen-space anchor (encodes the vertical align)
-    rotate: float
-    stage_tilt: float
+    layout_ready: bool
 
 
 class StageScreenTransform(Record):
@@ -993,19 +995,22 @@ def test_aspect_active() -> bool:
 def update_layout():
     if not LevelConfig.dynamic_stages:
         return
-    # A Stage may enable dynamic layout after init_layout. Without a camera
-    # track we need just the first frame to pick up those late changes.
-    if _initialization_archetype().at(0).first_camera_ref.index <= 0:
-        if DynamicLayout.fixed_layout_ready:
-            return
-        DynamicLayout.fixed_layout_ready = True
+    # A Stage may enable dynamic layout after initialization. Refresh once on the first frame.
+    if DynamicLayout.layout_ready and _initialization_archetype().at(0).first_camera_ref.index <= 0:
+        return
     refresh_layout()
+    DynamicLayout.layout_ready = True
 
 
 def refresh_layout():
     camera = +CameraInfo
     if is_play() or is_watch():
         camera @= get_camera_info(right_limit=True, cursor=DynamicLayout.camera_cursor)
+        if DynamicLayout.layout_ready and camera == DynamicLayout.camera:
+            return
+        DynamicLayout.camera @= camera
+        # Version zero belongs to newly spawned effects.
+        DynamicLayout.camera_version += 1
     else:
         camera @= CameraInfo(
             lane=0.0,
@@ -1874,17 +1879,6 @@ def current_layout_transform() -> LayoutTransform:
         stage_tilt=DynamicLayout.stage_tilt,
         size_zoom=DynamicLayout.size_zoom,
     )
-
-
-class NoteStageProjection(Record):
-    camera: LayoutTransform
-    transform: StageScreenTransform
-
-    def update(self, stage: NoteStageParams):
-        camera = current_layout_transform()
-        if camera != self.camera:
-            self.camera @= camera
-            self.transform @= stage.screen_transform(camera)
 
 
 def base_layout_transform(camera: CameraInfo) -> LayoutTransform:
