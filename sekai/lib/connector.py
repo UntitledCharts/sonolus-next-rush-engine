@@ -1366,9 +1366,6 @@ def draw_connector_default_segment(
     start_elevation_frac: float = 0.0,
     end_elevation_frac: float = 1.0,
 ):
-    if base_a <= 0:
-        render_cache.edge_valid = False
-        return
     layout = +Quad
     segment_z_normal = +z_normal
     segment_z_active = +z_active
@@ -1446,10 +1443,12 @@ def draw_connector_masked_segment(
 ):
     # Clipping can move the endpoints, so the previous edge cannot be reused.
     render_cache.edge_valid = False
+    # Split at every edge crossing so hidden endpoints cannot discard a visible interior.
+    split_fracs = VarArray[float, Dim[6]].new()
+    split_fracs.append(1.0)
     if same_mask_stage:
-        # Split where either connector edge crosses a mask bound so each subsegment is clipped exactly.
-        split_fracs = VarArray[float, Dim[5]].new()
-        split_fracs.append(1.0)
+        last_mask_left = next_mask_left = head_mask.left
+        last_mask_right = next_mask_right = head_mask.right
         start_left = start_lane - start_size
         end_left = end_lane - end_size
         start_right = start_lane + start_size
@@ -1466,69 +1465,11 @@ def draw_connector_masked_segment(
             split_fracs.append((head_mask.left - start_right) / (end_right - start_right))
         if right_min < head_mask.right < right_max:
             split_fracs.append((head_mask.right - start_right) / (end_right - start_right))
-        split_fracs.sort()
-
-        subsegment_start_lane, subsegment_start_size, subsegment_start_masked_size = masked_connector_extents_by_limits(
-            start_lane,
-            start_size,
-            head_mask.left,
-            head_mask.right,
-        )
-        subsegment_start_travel = start_travel
-        subsegment_start_interp_frac = start_interp_frac
-        subsegment_start_frac = 0.0
-        for subsegment_end_frac in split_fracs:
-            if subsegment_end_frac <= subsegment_start_frac:
-                continue
-            subsegment_end_unmasked_lane = lerp(start_lane, end_lane, subsegment_end_frac)
-            subsegment_end_unmasked_size = lerp(start_size, end_size, subsegment_end_frac)
-            subsegment_end_lane, subsegment_end_size, subsegment_end_masked_size = masked_connector_extents_by_limits(
-                subsegment_end_unmasked_lane,
-                subsegment_end_unmasked_size,
-                head_mask.left,
-                head_mask.right,
-            )
-            subsegment_end_travel = lerp(start_travel, end_travel, subsegment_end_frac)
-            subsegment_end_interp_frac = lerp(start_interp_frac, end_interp_frac, subsegment_end_frac)
-            if subsegment_start_masked_size > 0 or subsegment_end_masked_size > 0:
-                draw_connector_default_segment(
-                    visual_state=visual_state,
-                    normal_sprite=normal_sprite,
-                    active_sprite=active_sprite,
-                    z_normal=z_normal,
-                    z_active=z_active,
-                    base_a=base_a,
-                    start_lane=subsegment_start_lane,
-                    start_size=subsegment_start_size,
-                    start_travel=subsegment_start_travel,
-                    start_interp_frac=subsegment_start_interp_frac,
-                    end_lane=subsegment_end_lane,
-                    end_size=subsegment_end_size,
-                    end_travel=subsegment_end_travel,
-                    end_interp_frac=subsegment_end_interp_frac,
-                    has_transform=has_transform,
-                    head_transform=head_transform,
-                    tail_transform=tail_transform,
-                    render_cache=render_cache,
-                    ease_over_elevation=ease_over_elevation,
-                    elevation_transform=elevation_transform,
-                    start_elevation_frac=lerp(start_elevation_frac, end_elevation_frac, subsegment_start_frac),
-                    end_elevation_frac=lerp(start_elevation_frac, end_elevation_frac, subsegment_end_frac),
-                )
-            subsegment_start_frac = subsegment_end_frac
-            subsegment_start_lane = subsegment_end_lane
-            subsegment_start_size = subsegment_end_size
-            subsegment_start_masked_size = subsegment_end_masked_size
-            subsegment_start_travel = subsegment_end_travel
-            subsegment_start_interp_frac = subsegment_end_interp_frac
     else:
         last_mask_left = lerp(head_mask.left, tail_mask.left, start_interp_frac)
         last_mask_right = lerp(head_mask.right, tail_mask.right, start_interp_frac)
         next_mask_left = lerp(head_mask.left, tail_mask.left, end_interp_frac)
         next_mask_right = lerp(head_mask.right, tail_mask.right, end_interp_frac)
-        # Split moving-mask crossings so hidden endpoints cannot discard a visible interior.
-        split_fracs = VarArray[float, Dim[6]].new()
-        split_fracs.append(1.0)
         for distances in Array(
             Vec2(start_lane - start_size - last_mask_left, end_lane - end_size - next_mask_left),
             Vec2(start_lane - start_size - last_mask_right, end_lane - end_size - next_mask_right),
@@ -1540,59 +1481,59 @@ def draw_connector_masked_segment(
             end_distance = distances.y
             if min(start_distance, end_distance) < 0 < max(start_distance, end_distance):
                 split_fracs.append(-start_distance / (end_distance - start_distance))
-        split_fracs.sort()
+    split_fracs.sort()
 
-        subsegment_start_lane, subsegment_start_size, subsegment_start_masked_size = masked_connector_extents_by_limits(
-            start_lane,
-            start_size,
-            last_mask_left,
-            last_mask_right,
+    subsegment_start_lane, subsegment_start_size, subsegment_start_masked_size = masked_connector_extents_by_limits(
+        start_lane,
+        start_size,
+        last_mask_left,
+        last_mask_right,
+    )
+    subsegment_start_frac = 0.0
+    subsegment_start_travel = start_travel
+    subsegment_start_interp_frac = start_interp_frac
+    for subsegment_end_frac in split_fracs:
+        if subsegment_end_frac <= subsegment_start_frac:
+            continue
+        subsegment_end_lane, subsegment_end_size, subsegment_end_masked_size = masked_connector_extents_by_limits(
+            lerp(start_lane, end_lane, subsegment_end_frac),
+            lerp(start_size, end_size, subsegment_end_frac),
+            lerp(last_mask_left, next_mask_left, subsegment_end_frac),
+            lerp(last_mask_right, next_mask_right, subsegment_end_frac),
         )
-        subsegment_start_frac = 0.0
-        subsegment_start_travel = start_travel
-        subsegment_start_interp_frac = start_interp_frac
-        for subsegment_end_frac in split_fracs:
-            if subsegment_end_frac <= subsegment_start_frac:
-                continue
-            subsegment_end_lane, subsegment_end_size, subsegment_end_masked_size = masked_connector_extents_by_limits(
-                lerp(start_lane, end_lane, subsegment_end_frac),
-                lerp(start_size, end_size, subsegment_end_frac),
-                lerp(last_mask_left, next_mask_left, subsegment_end_frac),
-                lerp(last_mask_right, next_mask_right, subsegment_end_frac),
+        subsegment_end_travel = lerp(start_travel, end_travel, subsegment_end_frac)
+        subsegment_end_interp_frac = lerp(start_interp_frac, end_interp_frac, subsegment_end_frac)
+        if subsegment_start_masked_size > 0 or subsegment_end_masked_size > 0:
+            draw_connector_default_segment(
+                visual_state=visual_state,
+                normal_sprite=normal_sprite,
+                active_sprite=active_sprite,
+                z_normal=z_normal,
+                z_active=z_active,
+                base_a=base_a,
+                start_lane=subsegment_start_lane,
+                start_size=subsegment_start_size,
+                start_travel=subsegment_start_travel,
+                start_interp_frac=subsegment_start_interp_frac,
+                end_lane=subsegment_end_lane,
+                end_size=subsegment_end_size,
+                end_travel=subsegment_end_travel,
+                end_interp_frac=subsegment_end_interp_frac,
+                has_transform=has_transform,
+                head_transform=head_transform,
+                tail_transform=tail_transform,
+                render_cache=render_cache,
+                ease_over_elevation=ease_over_elevation,
+                elevation_transform=elevation_transform,
+                start_elevation_frac=lerp(start_elevation_frac, end_elevation_frac, subsegment_start_frac),
+                end_elevation_frac=lerp(start_elevation_frac, end_elevation_frac, subsegment_end_frac),
             )
-            subsegment_end_travel = lerp(start_travel, end_travel, subsegment_end_frac)
-            subsegment_end_interp_frac = lerp(start_interp_frac, end_interp_frac, subsegment_end_frac)
-            if subsegment_start_masked_size > 0 or subsegment_end_masked_size > 0:
-                draw_connector_default_segment(
-                    visual_state=visual_state,
-                    normal_sprite=normal_sprite,
-                    active_sprite=active_sprite,
-                    z_normal=z_normal,
-                    z_active=z_active,
-                    base_a=base_a,
-                    start_lane=subsegment_start_lane,
-                    start_size=subsegment_start_size,
-                    start_travel=subsegment_start_travel,
-                    start_interp_frac=subsegment_start_interp_frac,
-                    end_lane=subsegment_end_lane,
-                    end_size=subsegment_end_size,
-                    end_travel=subsegment_end_travel,
-                    end_interp_frac=subsegment_end_interp_frac,
-                    has_transform=has_transform,
-                    head_transform=head_transform,
-                    tail_transform=tail_transform,
-                    render_cache=render_cache,
-                    ease_over_elevation=ease_over_elevation,
-                    elevation_transform=elevation_transform,
-                    start_elevation_frac=lerp(start_elevation_frac, end_elevation_frac, subsegment_start_frac),
-                    end_elevation_frac=lerp(start_elevation_frac, end_elevation_frac, subsegment_end_frac),
-                )
-            subsegment_start_frac = subsegment_end_frac
-            subsegment_start_lane = subsegment_end_lane
-            subsegment_start_size = subsegment_end_size
-            subsegment_start_masked_size = subsegment_end_masked_size
-            subsegment_start_travel = subsegment_end_travel
-            subsegment_start_interp_frac = subsegment_end_interp_frac
+        subsegment_start_frac = subsegment_end_frac
+        subsegment_start_lane = subsegment_end_lane
+        subsegment_start_size = subsegment_end_size
+        subsegment_start_masked_size = subsegment_end_masked_size
+        subsegment_start_travel = subsegment_end_travel
+        subsegment_start_interp_frac = subsegment_end_interp_frac
     render_cache.edge_valid = False
 
 
