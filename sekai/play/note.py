@@ -223,15 +223,11 @@ class BaseNote(PlayArchetype):
             self.connector_ease = attach_head.connector_ease
             self.attach_eased_frac = ease(self.connector_ease, self.head_ease_frac)
             lane, size = get_attach_params(
-                ease_type=attach_head.connector_ease,
                 head_lane=attach_head._basic_visual_lane_at(self.target_time),
                 head_size=attach_head.size,
-                head_target_time=attach_head.target_time,
                 tail_lane=attach_tail._basic_visual_lane_at(self.target_time),
                 tail_size=attach_tail.size,
-                tail_target_time=attach_tail.target_time,
-                target_time=self.target_time,
-                fraction=self.head_ease_frac,
+                eased_frac=self.attach_eased_frac,
             )
             self.lane = lane
             self.size = size

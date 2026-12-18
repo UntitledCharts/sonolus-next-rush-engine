@@ -43,7 +43,7 @@ from sekai.lib.connector import (
     get_connector_base_kind,
     get_connector_style,
 )
-from sekai.lib.ease import EaseType, ease, safe_unlerp_clamped
+from sekai.lib.ease import safe_unlerp_clamped
 from sekai.lib.effect import EMPTY_EFFECT, SFX_DISTANCE, Effects, first_available_effect
 from sekai.lib.layer import Layer, ZIndexes, get_z, get_z_alt, layers
 from sekai.lib.layout import (
@@ -369,31 +369,13 @@ def get_attach_frac_for_note(
     return get_attach_frac(head_target_time, tail_target_time, target_time)
 
 
-def get_attach_eased_frac(
-    ease_type: EaseType,
-    head_target_time: float,
-    tail_target_time: float,
-    target_time: float,
-) -> float:
-    return ease(ease_type, get_attach_frac(head_target_time, tail_target_time, target_time))
-
-
 def get_attach_params(
-    ease_type: EaseType,
     head_lane: float,
     head_size: float,
-    head_target_time: float,
     tail_lane: float,
     tail_size: float,
-    tail_target_time: float,
-    target_time: float,
-    fraction: float | None = None,
-):
-    eased_frac = (
-        get_attach_eased_frac(ease_type, head_target_time, tail_target_time, target_time)
-        if fraction is None
-        else ease(ease_type, fraction)
-    )
+    eased_frac: float,
+) -> tuple[float, float]:
     lane = lerp(head_lane, tail_lane, eased_frac)
     size = max(0.0, lerp(head_size, tail_size, eased_frac))
     return lane, size
