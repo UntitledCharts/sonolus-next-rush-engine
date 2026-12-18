@@ -120,6 +120,7 @@ class DynamicLayout:
     lane_b: float
     stage_lane_t: float
     stage_lane_b: float
+    fixed_layout_ready: bool
 
 
 class CameraInfo(Record):
@@ -938,9 +939,15 @@ def test_aspect_active() -> bool:
 
 
 def update_layout():
-    # Static charts keep the layout set during preprocessing.
-    if LevelConfig.dynamic_stages:
-        refresh_layout()
+    if not LevelConfig.dynamic_stages:
+        return
+    # A Stage may enable dynamic layout after init_layout. Without a camera
+    # track we need just the first frame to pick up those late changes.
+    if _initialization_archetype().at(0).first_camera_ref.index <= 0:
+        if DynamicLayout.fixed_layout_ready:
+            return
+        DynamicLayout.fixed_layout_ready = True
+    refresh_layout()
 
 
 def refresh_layout():
