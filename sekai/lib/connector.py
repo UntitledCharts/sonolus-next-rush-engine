@@ -70,7 +70,7 @@ from sekai.lib.skin import (
 )
 from sekai.lib.stage import InputGeometry, InputGeometryContext, VisualMask, interpolate_visual_masks
 from sekai.lib.timescale import iter_timescale_changes_in_group_from_time
-from sekai.lib.timescale_consumer import note_visual_progress
+from sekai.lib.timescale_consumer import note_progress
 
 if TYPE_CHECKING:
     from sekai.play.connector import Connector
@@ -821,17 +821,19 @@ def draw_note_connector(connector: Connector | WatchConnector, visual_state: Con
     head_note_alpha = tail_note_alpha if shared_stage_transform else head.visual_note_alpha
     if head_note_alpha <= 0 and tail_note_alpha <= 0:
         return
-    tail_visual_progress = note_visual_progress(
-        tail, connector.tail_trajectory_first, connector.tail_trajectory_second, time()
+    tail_offset = tail.visual_y_offset
+    head_offset = tail_offset if shared_stage_transform else head.visual_y_offset
+    tail_visual_progress = (
+        note_progress(tail, connector.tail_trajectory_first, connector.tail_trajectory_second, time()) - tail_offset
     )
     head_passed = time() >= head.target_time and not segment_head.segment_through_judge_line
     head_frac = 0.0
     if head_passed:
         head_frac = safe_unlerp_clamped(head.target_time, tail.target_time, time())
-        head_visual_progress = 1.0 - lerp(head.visual_y_offset, tail.visual_y_offset, head_frac)
+        head_visual_progress = 1.0 - lerp(head_offset, tail_offset, head_frac)
     else:
-        head_visual_progress = note_visual_progress(
-            head, connector.head_trajectory_first, connector.head_trajectory_second, time()
+        head_visual_progress = (
+            note_progress(head, connector.head_trajectory_first, connector.head_trajectory_second, time()) - head_offset
         )
     if segment_head.segment_presentation == SegmentPresentation.DEFAULT and segment_outside_progress_range(
         head_visual_progress, tail_visual_progress
@@ -840,8 +842,6 @@ def draw_note_connector(connector: Connector | WatchConnector, visual_state: Con
 
     head_transform = +StageTransform
     tail_transform = +StageTransform
-    head_mask = +VisualMask
-    tail_mask = tail.visual_mask
     # Only a shared stage can discard the pivot without affecting rotation blends.
     if shared_stage_transform and not tail.has_stage_transform():
         if segment_head.segment_presentation == SegmentPresentation.DEFAULT and (
@@ -852,43 +852,40 @@ def draw_note_connector(connector: Connector | WatchConnector, visual_state: Con
         tail_transform @= identity_stage_transform()
     else:
         tail_transform @= tail.visual_stage_transform()
+    head_mask = +VisualMask
+    tail_mask = tail.visual_mask
     if shared_stage_transform:
         head_transform @= tail_transform
         head_mask @= tail_mask
     else:
         head_transform @= head.visual_stage_transform()
         head_mask @= head.visual_mask
+    head_lane = head.visual_lane
+    tail_lane = tail.visual_lane
+    head_size = head.size
+    head_target_time = head.target_time
+    head_ease_frac = head.head_ease_frac
+    tail_ease_frac = tail.tail_ease_frac
     if head_passed:
         head_target_time = time()
         head_note_alpha = lerp(head_note_alpha, tail_note_alpha, head_frac)
-        if is_in_step_ease(connector.ease_type) or head_frac <= 0:
-            head_lane = head.visual_lane
-            head_size = head.size
-            head_ease_frac = head.head_ease_frac
-        else:
-            head_ease_frac = lerp(head.head_ease_frac, tail.tail_ease_frac, head_frac)
+        if not is_in_step_ease(connector.ease_type) and head_frac > 0:
+            head_ease_frac = lerp(head.head_ease_frac, tail_ease_frac, head_frac)
             head_interp_frac = get_connector_interp_frac(
                 connector.ease_type,
                 head.head_ease_frac,
-                tail.tail_ease_frac,
+                tail_ease_frac,
                 head_ease_frac,
                 head_frac,
             )
-            head_lane = lerp(head.visual_lane, tail.visual_lane, head_interp_frac)
-            head_size = lerp(head.size, tail.size, head_interp_frac)
+            head_lane = lerp(head_lane, tail_lane, head_interp_frac)
+            head_size = lerp(head_size, tail.size, head_interp_frac)
             if head_mask.enabled and tail_mask.enabled:
                 head_mask.left = lerp(head_mask.left, tail_mask.left, head_interp_frac)
                 head_mask.right = lerp(head_mask.right, tail_mask.right, head_interp_frac)
-            # The head has passed the judge line. Blend distinct endpoint transforms at its current position.
             if not shared_stage_transform:
                 head_transform @= blend_stage_transform(head_transform, tail_transform, head_interp_frac)
-    else:
-        head_lane = head.visual_lane
-        head_size = head.size
-        head_target_time = head.target_time
-        head_ease_frac = head.head_ease_frac
 
-    tail_ease_frac = tail.tail_ease_frac
     if connector.time_attachment_slice:
         # Same-beat slices of time attachments use their own elevation span.
         head_ease_frac = 0.0
@@ -922,7 +919,7 @@ def draw_note_connector(connector: Connector | WatchConnector, visual_state: Con
         head_visual_progress=head_visual_progress,
         head_target_time=head_target_time,
         head_ease_frac=head_ease_frac,
-        tail_lane=tail.visual_lane,
+        tail_lane=tail_lane,
         tail_size=tail.size,
         tail_visual_progress=tail_visual_progress,
         tail_target_time=tail.target_time,
