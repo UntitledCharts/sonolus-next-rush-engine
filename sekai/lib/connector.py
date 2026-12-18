@@ -38,6 +38,7 @@ from sekai.lib.layout import (
     IDENTITY_STAGE_SCREEN_TRANSFORM,
     DynamicLayout,
     ElevationTransformPreparation,
+    LinearEffectLayout,
     StageScreenTransform,
     StageTransform,
     approach,
@@ -51,7 +52,6 @@ from sekai.lib.layout import (
     judge_line_travel,
     layout_circular_effect,
     layout_elevation_connector,
-    layout_linear_effect,
     layout_slide_connector_segment,
     layout_slot_glow_effect,
     lerp_point,
@@ -2956,7 +2956,7 @@ def update_linear_connector_particle(
     if not Options.note_effect_enabled:
         return
     travel = judge_line_travel(y_offset)
-    layout = transform.transform_billboard(layout_linear_effect(lane, travel), transformed_vec_at(lane, travel))
+    layout = LinearEffectLayout.prepare(travel, transform).at(lane)
     particle = +Particle
     if replace or handle.id == 0:
         base_kind = get_connector_base_kind(kind)
@@ -2986,7 +2986,7 @@ def spawn_linear_connector_trail_particle(
     if not Options.note_effect_enabled:
         return
     travel = judge_line_travel(y_offset)
-    layout = transform.transform_billboard(layout_linear_effect(lane, travel), transformed_vec_at(lane, travel))
+    layout = LinearEffectLayout.prepare(travel, transform).at(lane)
     particle = +Particle
     base_kind = get_connector_base_kind(kind)
     match base_kind:
@@ -3027,13 +3027,9 @@ def spawn_connector_slot_particles(
         case _:
             assert_never(base_kind)
     travel = judge_line_travel(y_offset)
-    rotation = transform.billboard_rotation()
+    effects = LinearEffectLayout.prepare(travel, transform)
     for slot_lane in iter_slot_lanes(lane, size):
-        layout = transform.transform_billboard(
-            layout_linear_effect(slot_lane, travel),
-            transformed_vec_at(slot_lane, travel),
-            rotation=rotation,
-        )
+        layout = effects.at(slot_lane)
         particle.spawn(layout, duration=0.5 / Options.effect_animation_speed)
 
 

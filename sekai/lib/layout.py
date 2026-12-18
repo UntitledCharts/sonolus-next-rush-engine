@@ -163,6 +163,9 @@ class StageScreenTransform(Record):
             self.a10 * p.x + self.a11 * p.y + self.a12,
         )
 
+    def apply_vector(self, v: Vec2) -> Vec2:
+        return Vec2(self.a00 * v.x + self.a01 * v.y, self.a10 * v.x + self.a11 * v.y)
+
     def apply_inverse(self, p: Vec2) -> Vec2:
         """Undo the stage mapping with a pseudoinverse if the stage has nearly or fully collapsed to a line."""
         result = +Vec2
@@ -1710,17 +1713,48 @@ def layout_slot_glow_effect(lane: float, travel: float, size: float, height: flo
     )
 
 
-def layout_linear_effect(lane: float, travel: float) -> Quad:
-    w = Options.note_effect_size
-    bl = transformed_vec_at(lane - w, travel)
-    br = transformed_vec_at(lane + w, travel)
-    up = (br - bl).rotate(pi / 2) + (0.125 * lane) * (br - bl) / 2
-    return Quad(
-        bl=bl,
-        br=br,
-        tl=bl + up,
-        tr=br + up,
-    )
+class LinearEffectLayout(Record):
+    """The effect on lane zero, plus the shift of each edge per lane."""
+
+    base: Quad
+    bottom_step: Vec2
+    top_step: Vec2
+
+    @classmethod
+    def prepare(
+        cls,
+        travel: float,
+        transform: StageScreenTransform,
+        *,
+        anchor_lane: float | None = None,
+        rotation: Vec2 | None = None,
+    ) -> Self:
+        if rotation is None:
+            rotation = transform.billboard_rotation()
+        width = tilt_width_factor(travel) * DynamicLayout.w_scale
+        step = rotate_with_camera(rotation) * width
+        if anchor_lane is None:
+            # Each connector slot gets its own anchor on the projected stage.
+            origin = transform.apply(transformed_vec_at(0, travel))
+            spacing = transform.apply_vector(rotate_with_camera(Vec2(width, 0)))
+        else:
+            # Note slots share the note's anchor and rotate as a group.
+            origin = transform.apply(transformed_vec_at(anchor_lane, travel)) - step * anchor_lane
+            spacing = step
+        half_width = step * Options.note_effect_size
+        bl = origin - half_width
+        br = origin + half_width
+        up = half_width.orthogonal() * 2
+        return cls(
+            base=Quad(bl=bl, br=br, tl=bl + up, tr=br + up),
+            bottom_step=spacing,
+            top_step=spacing + half_width * 0.125,
+        )
+
+    def at(self, lane: float) -> Quad:
+        bottom = self.bottom_step * lane
+        top = self.top_step * lane
+        return Quad(bl=self.base.bl + bottom, br=self.base.br + bottom, tl=self.base.tl + top, tr=self.base.tr + top)
 
 
 def layout_rotated_linear_effect(lane: float, travel: float, shear: float) -> Quad:

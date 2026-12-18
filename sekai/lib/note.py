@@ -51,6 +51,7 @@ from sekai.lib.layout import (
     DynamicLayout,
     FlickDirection,
     Hitbox,
+    LinearEffectLayout,
     NoteStageParams,
     StageScreenTransform,
     approach,
@@ -62,7 +63,6 @@ from sekai.lib.layout import (
     layout_circular_effect,
     layout_flick_arrow,
     layout_flick_arrow_fallback,
-    layout_linear_effect,
     layout_note_body,
     layout_note_body_fallback,
     layout_particle_lane,
@@ -969,11 +969,8 @@ def play_note_hit_effects(
         rotation = transform.billboard_rotation()
         anchor = transformed_vec_at(lane, travel)
         if particles.linear.is_available:
-            layout = layout_linear_effect(lane, travel)
-            particles.linear.spawn(
-                transform.transform_billboard(layout, anchor, rotation=rotation),
-                duration=0.5 / Options.effect_animation_speed,
-            )
+            layout = LinearEffectLayout.prepare(travel, transform, anchor_lane=lane, rotation=rotation).at(lane)
+            particles.linear.spawn(layout, duration=0.5 / Options.effect_animation_speed)
         if particles.circular.is_available:
             layout = layout_circular_effect(lane, travel, w=1.75, h=1.05)
             particles.circular.spawn(place(layout), duration=0.6 / Options.effect_animation_speed)
@@ -999,12 +996,10 @@ def play_note_hit_effects(
                 duration=0.6 / Options.effect_animation_speed,
             )
         if particles.slot_linear.is_available:
+            effects = LinearEffectLayout.prepare(travel, transform, anchor_lane=lane, rotation=rotation)
             for slot_lane in iter_slot_lanes(lane, size, pivot_lane=pivot_lane, half_offset=half_offset):
-                layout = layout_linear_effect(slot_lane, travel)
-                particles.slot_linear.spawn(
-                    transform.transform_billboard(layout, anchor, rotation=rotation),
-                    duration=0.5 / Options.effect_animation_speed,
-                )
+                layout = effects.at(slot_lane)
+                particles.slot_linear.spawn(layout, duration=0.5 / Options.effect_animation_speed)
     if Options.lane_effect_enabled and lane_particles:
         lane_y_offset = (
             y_offset if kind in {NoteKind.CRIT_FLICK, NoteKind.CRIT_HEAD_FLICK, NoteKind.CRIT_TAIL_FLICK} else 0.0
