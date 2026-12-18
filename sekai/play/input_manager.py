@@ -109,22 +109,25 @@ def update_input_state():
 
 def preassign_taps():
     active = note.NoteMemory.active_tap_input_notes
+    if len(active) == 0:
+        return
     active.sort(key=lambda ref: ref.get().target_time)
 
+    touch_count = min(INPUT_SLOTS, len(processed_touches()))
     input_assigned = +Array[bool, Dim[INPUT_SLOTS]]
-    for i in range(INPUT_SLOTS):
-        if i >= len(processed_touches()) or not processed_touches()[i].started:
-            input_assigned[i] = True
+    for i in range(touch_count):
+        input_assigned[i] = not processed_touches()[i].started
 
     scores = +Array[float, Dim[INPUT_SLOTS]]
     preferred = +Array[int, Dim[INPUT_SLOTS]]
 
-    for _ in range(INPUT_SLOTS):
-        for i in range(INPUT_SLOTS):
+    # Each successful round assigns at least one remaining touch.
+    for _ in range(touch_count):
+        for i in range(touch_count):
             scores[i] = 0.0
             preferred[i] = -1
 
-        for i in range(INPUT_SLOTS):
+        for i in range(touch_count):
             if input_assigned[i]:
                 continue
             touch = processed_touches()[i]
@@ -145,12 +148,12 @@ def preassign_taps():
                     preferred[i] = note_i
 
         any_assigned = False
-        for i in range(INPUT_SLOTS):
+        for i in range(touch_count):
             note_i = preferred[i]
             if note_i < 0:
                 continue
             is_best = True
-            for j in range(INPUT_SLOTS):
+            for j in range(touch_count):
                 if j == i or preferred[j] != note_i:
                     continue
                 if scores[j] > scores[i] or (scores[j] == scores[i] and j < i):
@@ -174,22 +177,25 @@ def preassign_taps():
 
 def preassign_releases():
     active = note.NoteMemory.active_release_input_notes
+    if len(active) == 0:
+        return
     active.sort(key=lambda ref: ref.get().target_time)
 
+    touch_count = min(INPUT_SLOTS, len(processed_touches()))
     input_assigned = +Array[bool, Dim[INPUT_SLOTS]]
-    for i in range(INPUT_SLOTS):
-        if i >= len(processed_touches()) or not processed_touches()[i].ended:
-            input_assigned[i] = True
+    for i in range(touch_count):
+        input_assigned[i] = not processed_touches()[i].ended
 
     scores = +Array[float, Dim[INPUT_SLOTS]]
     preferred = +Array[int, Dim[INPUT_SLOTS]]
 
-    for _ in range(INPUT_SLOTS):
-        for i in range(INPUT_SLOTS):
+    # Each successful round assigns at least one remaining touch.
+    for _ in range(touch_count):
+        for i in range(touch_count):
             scores[i] = 0.0
             preferred[i] = -1
 
-        for i in range(INPUT_SLOTS):
+        for i in range(touch_count):
             if input_assigned[i]:
                 continue
             touch = processed_touches()[i]
@@ -221,12 +227,12 @@ def preassign_releases():
                     preferred[i] = note_i
 
         any_assigned = False
-        for i in range(INPUT_SLOTS):
+        for i in range(touch_count):
             note_i = preferred[i]
             if note_i < 0:
                 continue
             is_best = True
-            for j in range(INPUT_SLOTS):
+            for j in range(touch_count):
                 if j == i or preferred[j] != note_i:
                     continue
                 if scores[j] > scores[i] or (scores[j] == scores[i] and j < i):
