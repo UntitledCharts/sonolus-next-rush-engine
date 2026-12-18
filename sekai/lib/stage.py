@@ -360,6 +360,16 @@ class VisualMask(Record):
     stage_index: int
 
 
+def stage_visual_mask(props: StageProps | StageSharedProps, stage_index: int) -> VisualMask:
+    result = +VisualMask
+    if props.mask_notes:
+        result.enabled = True
+        result.left = props.lane - props.width
+        result.right = props.lane + props.width
+        result.stage_index = stage_index
+    return result
+
+
 class InputGeometry(Record):
     lane: float
     mask: VisualMask
@@ -403,11 +413,7 @@ class InputGeometryContext(Record):
 
         props = get_stage_input_props(stage, self.time)
         result.lane = props.pivot_lane
-        result.mask.left = props.lane - props.width
-        result.mask.right = props.lane + props.width
-        result.mask.enabled = props.mask_notes
-        if props.mask_notes:
-            result.mask.stage_index = stage.index
+        result.mask @= stage_visual_mask(props, stage.index)
         result.y_offset = props.y_offset
         params = stage_transform_params(props, elevation)
         result.transform @= compute_stage_transform_at_elevation(self.layout, params, params.elevation)
@@ -985,12 +991,6 @@ def get_stage_pivot_lane(stage: DynamicStageLike, t: float, right_limit: bool = 
     props = +StageProps
     update_stage_pivot_props(props, stage.first_pivot_change_ref, t, right_limit)
     return props.pivot_lane
-
-
-def get_stage_y_offset(stage: DynamicStageLike, t: float) -> float:
-    props = +StageProps
-    update_stage_pivot_props(props, stage.first_pivot_change_ref, t)
-    return props.y_offset
 
 
 def masked_note_extents(lane: float, size: float, props: StageProps, x_translate: float = 0.0) -> tuple[float, float]:

@@ -35,6 +35,7 @@ from sekai.lib.layout import (
     Hitbox,
     NoteStageParams,
     StageTransform,
+    StageTransformParams,
 )
 from sekai.lib.note import (
     NoteEffectKind,
@@ -61,7 +62,7 @@ from sekai.lib.note import (
     schedule_note_sfx,
     schedule_note_slot_effects,
 )
-from sekai.lib.note_geometry import input_geometry, note_stage_params, visual_stage_transform
+from sekai.lib.note_geometry import attached_stage_params, input_geometry, note_stage_params, visual_stage_transform
 from sekai.lib.note_style import NoteStyle
 from sekai.lib.options import Options
 from sekai.lib.skin import NoteSpriteSet
@@ -70,14 +71,15 @@ from sekai.lib.stage import (
     InputGeometryContext,
     JudgeLineStyle,
     VisualMask,
+    get_stage_input_props,
     get_stage_pivot_lane,
     get_stage_props,
-    get_stage_y_offset,
     interpolate_visual_masks,
     masked_note_extents,
     masked_note_extents_by_limits,
     resolve_judge_line_style,
     stage_transform_params,
+    stage_visual_mask,
 )
 from sekai.lib.timescale import (
     TargetPosition,
@@ -227,23 +229,25 @@ class WatchBaseNote(WatchArchetype):
             self.hitbox @= input_geometry(self, context).hitbox(context.layout, self.size, get_leniency(self.kind))
 
         if is_replay():
-            if self.played_hit_effects:
-                if Options.auto_sfx:
-                    schedule_note_auto_sfx(self.effect_kind, self.target_time)
-                else:
-                    schedule_note_sfx(self.effect_kind, self.judgment, self.end_time)
-                self.schedule_slot_effects_at(self.end_time)
             self.result.bucket_value = self.accuracy * 1000
+            play_effects = self.played_hit_effects
+            effect_time = self.end_time
         else:
             self.judgment = Judgment.PERFECT
-            if self.is_scored:
-                schedule_note_sfx(self.effect_kind, Judgment.PERFECT, self.target_time)
-                self.schedule_slot_effects_at(self.target_time)
+            play_effects = self.is_scored
+            effect_time = self.target_time
+        if play_effects:
+            if is_replay() and Options.auto_sfx:
+                schedule_note_auto_sfx(self.effect_kind, self.target_time)
+            else:
+                schedule_note_sfx(self.effect_kind, self.judgment, effect_time)
+            if Options.slot_effect_enabled:
+                self.schedule_slot_effects_at(effect_time)
 
         self.result.target_time = self.target_time
 
         if (
-            (not is_replay() or self.played_hit_effects)
+            play_effects
             and self.is_scored
             and (Options.note_effect_enabled or Options.lane_effect_enabled)
             and has_note_particles(self.kind)
@@ -273,6 +277,22 @@ class WatchBaseNote(WatchArchetype):
             self.attach_tail_ref.get()._basic_extend_stage_window(start_time, end_time)
         self._basic_extend_stage_window(start_time, end_time)
 
+    def _basic_slot_geometry_at(self, t: float) -> tuple[float, VisualMask, float, StageTransformParams]:
+        # Sample each parent once at the replay hit (or the autoplay target).
+        mask = +VisualMask
+        params = +StageTransformParams
+        if self.stage_ref.index > 0:
+            props = get_stage_input_props(self.stage_ref.get(), t)
+            lane = props.pivot_lane + self.rel_lane
+            offset = props.y_offset
+            mask @= stage_visual_mask(props, self.stage_ref.index)
+            params @= stage_transform_params(props, self.elevation)
+        else:
+            lane = self.lane
+            offset = 0.0
+            params.elevation = self.elevation
+        return lane, mask, offset, params
+
     def schedule_slot_effects_at(self, t: float):
         stage = +NoteStageParams
         visual_lane = self.lane
@@ -293,9 +313,15 @@ class WatchBaseNote(WatchArchetype):
             single_line = False
             stage.head.elevation = self.elevation
         if self.is_attached:
-            visual_lane, render_size = self.visual_extents_at(t)
-            y_offset = self.y_offset_at(t)
-            stage @= note_stage_params(self, t)
+            head_lane, head_mask, head_offset, head_params = self.attach_head_ref.get()._basic_slot_geometry_at(t)
+            tail_lane, tail_mask, tail_offset, tail_params = self.attach_tail_ref.get()._basic_slot_geometry_at(t)
+            lane = lerp(head_lane, tail_lane, self.attach_eased_frac)
+            mask = interpolate_visual_masks(head_mask, tail_mask, self.attach_eased_frac)
+            visual_lane, render_size = masked_note_extents_by_limits(
+                lane, self.size, mask.left, mask.right, mask.enabled
+            )
+            y_offset = lerp(head_offset, tail_offset, self.head_ease_frac)
+            stage @= attached_stage_params(self, head_params, tail_params)
         schedule_note_slot_effects(
             self.kind,
             visual_lane,
@@ -445,21 +471,10 @@ class WatchBaseNote(WatchArchetype):
             style=self.style,
         )
 
-    def _basic_visual_lane_at(self, t: float, right_limit: bool = False) -> float:
+    def _basic_visual_lane_at(self, t: float) -> float:
         if self.stage_ref.index <= 0:
             return self.lane
-        return get_stage_pivot_lane(self.stage_ref.get(), t, right_limit) + self.rel_lane
-
-    def visual_lane_at(self, t: float, right_limit: bool = False) -> float:
-        if self.is_attached:
-            head = self.attach_head_ref.get()
-            tail = self.attach_tail_ref.get()
-            return lerp(
-                head._basic_visual_lane_at(t, right_limit),
-                tail._basic_visual_lane_at(t, right_limit),
-                self.attach_eased_frac,
-            )
-        return self._basic_visual_lane_at(t, right_limit)
+        return get_stage_pivot_lane(self.stage_ref.get(), t) + self.rel_lane
 
     @property
     def _basic_visual_note_alpha(self) -> float:
@@ -479,22 +494,6 @@ class WatchBaseNote(WatchArchetype):
                 self.head_ease_frac,
             )
         return self._basic_visual_note_alpha
-
-    def _basic_y_offset_at(self, t: float) -> float:
-        if self.stage_ref.index <= 0:
-            return 0.0
-        return get_stage_y_offset(self.stage_ref.get(), t)
-
-    def y_offset_at(self, t: float) -> float:
-        if self.is_attached:
-            head = self.attach_head_ref.get()
-            tail = self.attach_tail_ref.get()
-            return lerp(
-                head._basic_y_offset_at(t),
-                tail._basic_y_offset_at(t),
-                self.head_ease_frac,
-            )
-        return self._basic_y_offset_at(t)
 
     def visual_stage_transform(self) -> StageTransform:
         return visual_stage_transform(self)
@@ -537,34 +536,7 @@ class WatchBaseNote(WatchArchetype):
     def _basic_visual_mask(self) -> VisualMask:
         result = +VisualMask
         if self.stage_ref.index > 0:
-            props = self.stage_ref.get().props
-            if props.mask_notes:
-                result.enabled = True
-                result.left = props.lane - props.width
-                result.right = props.lane + props.width
-                result.stage_index = self.stage_ref.index
-        return result
-
-    def _basic_visual_mask_at(self, t: float, right_limit: bool = False) -> VisualMask:
-        result = +VisualMask
-        if self.stage_ref.index > 0:
-            props = get_stage_props(self.stage_ref.get(), t, right_limit=right_limit)
-            if props.mask_notes:
-                result.enabled = True
-                result.left = props.lane - props.width
-                result.right = props.lane + props.width
-                result.stage_index = self.stage_ref.index
-        return result
-
-    def visual_mask_at(self, t: float, right_limit: bool = False) -> VisualMask:
-        result = +VisualMask
-        if not self.is_attached:
-            result @= self._basic_visual_mask_at(t, right_limit)
-            return result
-
-        head_mask = self.attach_head_ref.get()._basic_visual_mask_at(t, right_limit)
-        tail_mask = self.attach_tail_ref.get()._basic_visual_mask_at(t, right_limit)
-        result @= interpolate_visual_masks(head_mask, tail_mask, self.attach_eased_frac)
+            result @= stage_visual_mask(self.stage_ref.get().props, self.stage_ref.index)
         return result
 
     @property
@@ -578,11 +550,6 @@ class WatchBaseNote(WatchArchetype):
         tail_mask = self.attach_tail_ref.get()._basic_visual_mask
         result @= interpolate_visual_masks(head_mask, tail_mask, self.attach_eased_frac)
         return result
-
-    def visual_extents_at(self, t: float, right_limit: bool = False) -> tuple[float, float]:
-        render_lane = self.visual_lane_at(t, right_limit)
-        mask = self.visual_mask_at(t, right_limit)
-        return masked_note_extents_by_limits(render_lane, self.size, mask.left, mask.right, mask.enabled)
 
     @property
     def visual_extents(self) -> tuple[float, float]:

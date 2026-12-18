@@ -78,6 +78,7 @@ from sekai.lib.stage import (
     get_stage_pivot_lane,
     interpolate_visual_masks,
     masked_note_extents_by_limits,
+    stage_visual_mask,
 )
 from sekai.lib.timescale import (
     TargetPosition,
@@ -837,12 +838,7 @@ class BaseNote(PlayArchetype):
     def _basic_visual_mask(self) -> VisualMask:
         result = +VisualMask
         if self.stage_ref.index > 0:
-            props = self.stage_ref.get().props
-            if props.mask_notes:
-                result.enabled = True
-                result.left = props.lane - props.width
-                result.right = props.lane + props.width
-                result.stage_index = self.stage_ref.index
+            result @= stage_visual_mask(self.stage_ref.get().props, self.stage_ref.index)
         return result
 
     @property

@@ -37,7 +37,7 @@ if TYPE_CHECKING:
     from sekai.watch.note import WatchBaseNote
 
 
-def _basic_transform_params(note: BaseNote | WatchBaseNote, t: float | None) -> StageTransformParams:
+def _basic_transform_params(note: BaseNote | WatchBaseNote, t: float | None = None) -> StageTransformParams:
     result = +StageTransformParams
     if note.stage_ref.index > 0:
         stage = note.stage_ref.get()
@@ -91,20 +91,27 @@ def visual_stage_transform(note: BaseNote | WatchBaseNote) -> StageTransform:
     return result
 
 
-def note_stage_params(note: BaseNote | WatchBaseNote, t: float | None = None) -> NoteStageParams:
+def attached_stage_params(
+    note: BaseNote | WatchBaseNote, head: StageTransformParams, tail: StageTransformParams
+) -> NoteStageParams:
+    result = NoteStageParams(head=head, tail=tail, frac=note.attach_eased_frac)
+    if note.attach_head_ref.get().beat == note.attach_tail_ref.get().beat:
+        elevation = lerp(head.elevation, tail.elevation, note.head_ease_frac)
+        result.head.elevation = elevation
+        result.tail.elevation = elevation
+    return result
+
+
+def note_stage_params(note: BaseNote | WatchBaseNote) -> NoteStageParams:
     result = +NoteStageParams
     if note.is_attached:
-        head = note.attach_head_ref.get()
-        tail = note.attach_tail_ref.get()
-        result.head @= _basic_transform_params(head, t)
-        result.tail @= _basic_transform_params(tail, t)
-        result.frac = note.attach_eased_frac
-        if head.beat == tail.beat:
-            elevation = lerp(result.head.elevation, result.tail.elevation, note.head_ease_frac)
-            result.head.elevation = elevation
-            result.tail.elevation = elevation
+        result @= attached_stage_params(
+            note,
+            _basic_transform_params(note.attach_head_ref.get()),
+            _basic_transform_params(note.attach_tail_ref.get()),
+        )
     else:
-        result.head @= _basic_transform_params(note, t)
+        result.head @= _basic_transform_params(note)
     return result
 
 
