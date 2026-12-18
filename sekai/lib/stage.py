@@ -47,7 +47,7 @@ from sekai.lib.layout import (
     layout_sekai_stage,
     layout_stage_cover,
     layout_stage_cover_and_line,
-    layout_stage_lane_by_edges,
+    layout_stage_lane,
     perspective_rect,
     rotate_with_camera,
     stage_aspect_ratio_locked,
@@ -1235,18 +1235,6 @@ def draw_dynamic_stage(
 
     f = JUDGE_LINE_BORDER_FACTOR
 
-    # Borders and dividers share lane depths. Only their top edges widen with tilt.
-    lane_bottom = tilt_depth(DynamicLayout.stage_lane_b, 1.0)
-    lane_top = tilt_depth(DynamicLayout.stage_lane_t, 1.0)
-
-    def lane_strip(left: float, right: float, top_left: float, top_right: float) -> Quad:
-        return Quad(
-            bl=transformed_vec_at(left, lane_bottom),
-            br=transformed_vec_at(right, lane_bottom),
-            tl=transformed_vec_at(top_left, lane_top),
-            tr=transformed_vec_at(top_right, lane_top),
-        )
-
     def layout_lane_border(style: StageBorderStyle, edge: float, is_left: bool) -> Quad:
         border_w = border_style_width(style, 0.08, 0.04, 0.025)
         if style == StageBorderStyle.LIGHT:
@@ -1258,7 +1246,7 @@ def draw_dynamic_stage(
         else:
             left = edge
             right = edge + border_w
-        return lane_strip(
+        return layout_stage_lane(
             left,
             right,
             tilt_widened_edge(left, edge + 8 * (left - edge)),
@@ -1304,7 +1292,7 @@ def draw_dynamic_stage(
 
         for k in range(k_start, k_end + 1):
             pos = shifted_pivot + k * division_size
-            layout = lane_strip(
+            layout = layout_stage_lane(
                 pos - 0.0125,
                 pos + 0.0125,
                 tilt_widened_edge(pos - 0.0125, pos - 0.1),
@@ -1386,7 +1374,7 @@ def draw_dynamic_stage(
         draw_crossfade(
             get_lane_background_sprite(lane_color.start),
             get_lane_background_sprite(lane_color.end),
-            place(lane_strip(l, r, l, r)),
+            place(layout_stage_lane(l, r)),
             z_bg0_a,
             z_bg0_b,
             la,
@@ -1593,18 +1581,18 @@ def draw_fallback_stage(
     right_width = border_width(normalize_transition(right_border_style), 0.25, 0.125, 0.025)
     if la > 0:
         if left_width > 0:
-            layout_b = layout_stage_lane_by_edges(l - left_width, l)
-            layout_t = layout_stage_lane_by_edges(tilt_widened_edge(l - left_width, l - 4 * left_width), l)
+            left = l - left_width
+            top_left = tilt_widened_edge(left, l - 4 * left_width)
             ActiveSkin.stage_left_border.draw(
-                place(Quad(bl=layout_b.bl, tl=layout_t.tl, tr=layout_t.tr, br=layout_b.br)),
+                place(layout_stage_lane(left, l, top_left=top_left)),
                 z=z_mid.tuple,
                 a=clamp(la, 0.0, 1.0),
             )
         if right_width > 0:
-            layout_b = layout_stage_lane_by_edges(r, r + right_width)
-            layout_t = layout_stage_lane_by_edges(r, tilt_widened_edge(r + right_width, r + 4 * right_width))
+            right = r + right_width
+            top_right = tilt_widened_edge(right, r + 4 * right_width)
             ActiveSkin.stage_right_border.draw(
-                place(Quad(bl=layout_b.bl, tl=layout_t.tl, tr=layout_t.tr, br=layout_b.br)),
+                place(layout_stage_lane(r, right, top_right=top_right)),
                 z=z_mid.tuple,
                 a=clamp(la, 0.0, 1.0),
             )
@@ -1618,9 +1606,9 @@ def draw_fallback_stage(
             k_end = ceil((r - shifted_pivot - eps) / division_size) - 1
             for k in range(k_start, k_end + 1):
                 pos = shifted_pivot + k * division_size
-                ActiveSkin.lane.draw(place(layout_stage_lane_by_edges(prev, pos)), a=clamp(la, 0.0, 1.0), z=z_lo.tuple)
+                ActiveSkin.lane.draw(place(layout_stage_lane(prev, pos)), a=clamp(la, 0.0, 1.0), z=z_lo.tuple)
                 prev = pos
-        ActiveSkin.lane.draw(place(layout_stage_lane_by_edges(prev, r)), a=clamp(la, 0.0, 1.0), z=z_lo.tuple)
+        ActiveSkin.lane.draw(place(layout_stage_lane(prev, r)), a=clamp(la, 0.0, 1.0), z=z_lo.tuple)
 
     if ja * w_default > 0:
         layout = place(perspective_rect(l_jl, r_jl, t=1 - nh, b=1 + nh, travel=travel))

@@ -1365,9 +1365,14 @@ def layout_sekai_stage() -> Quad:
     return transform_quad(rect)
 
 
-def layout_stage_lane_by_edges(l: float, r: float, y_offset: float = 0.0) -> Quad:
-    return perspective_rect(
-        l=l, r=r, t=DynamicLayout.stage_lane_t, b=DynamicLayout.stage_lane_b, travel=judge_line_travel(y_offset)
+def layout_stage_lane(left: float, right: float, top_left: float | None = None, top_right: float | None = None) -> Quad:
+    bottom = DynamicLayout.stage_lane_b
+    top = DynamicLayout.stage_lane_t
+    return Quad(
+        bl=transformed_vec_at(left, bottom),
+        br=transformed_vec_at(right, bottom),
+        tl=transformed_vec_at(left if top_left is None else top_left, top),
+        tr=transformed_vec_at(right if top_right is None else top_right, top),
     )
 
 
