@@ -83,7 +83,6 @@ from sekai.lib.timescale import (
     locate_target,
 )
 from sekai.lib.timescale_consumer import (
-    note_progress,
     note_visibility_end,
     note_visibility_start,
     note_visual_spawn_time,
@@ -135,8 +134,7 @@ class WatchBaseNote(WatchArchetype):
 
     hitbox: Hitbox = entity_memory()
     sprite_set: NoteSpriteSet = entity_memory()
-    # Attachment progress is linear for elevation and time, eased for lane and size.
-    # Unattached heads use the default fraction of zero.
+    # Zero for unattached heads.
     head_ease_frac: float = entity_data()
     attach_eased_frac: float = entity_data()
 
@@ -534,38 +532,12 @@ class WatchBaseNote(WatchArchetype):
             return False
 
     @property
-    def progress(self) -> float:
-        return note_progress(self, self.trajectory_first, self.trajectory_second, time())
-
-    @property
-    def visual_progress(self) -> float:
-        return self.progress - self.visual_y_offset
-
-    @property
     def has_time_attachment(self) -> bool:
         return self.is_attached and self.attach_head_ref.get().beat != self.attach_tail_ref.get().beat
 
     @property
     def tail_ease_frac(self) -> float:
         return self.head_ease_frac if self.is_attached else 1.0
-
-    @property
-    def effective_attach_head(self) -> WatchBaseNote:
-        ref = +EntityRef[WatchBaseNote]
-        if self.is_attached:
-            ref @= self.attach_head_ref
-        else:
-            ref @= self.ref()
-        return ref.get()
-
-    @property
-    def effective_attach_tail(self) -> WatchBaseNote:
-        ref = +EntityRef[WatchBaseNote]
-        if self.is_attached:
-            ref @= self.attach_tail_ref
-        else:
-            ref @= self.ref()
-        return ref.get()
 
 
 class WatchHitEffect(WatchArchetype):

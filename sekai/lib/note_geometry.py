@@ -1,9 +1,3 @@
-"""Note and attachment geometry shared by Play and Watch.
-
-Draws use stage properties prepared for the current frame. Input and scheduled
-effects sample the left limit at their own timestamps, using the same projection.
-"""
-
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
@@ -132,6 +126,7 @@ def _basic_input_geometry(note: BaseNote | WatchBaseNote, context: InputGeometry
 
 
 def input_geometry(note: BaseNote | WatchBaseNote, context: InputGeometryContext) -> InputGeometry:
+    """Sample the left limit at the context time. Drawing uses the right limit at frame time."""
     result = +InputGeometry
     if note.is_attached:
         head = note.attach_head_ref.get()
@@ -191,7 +186,7 @@ def prepare_connector_elevation(
     tail: BaseNote | WatchBaseNote,
     context: InputGeometryContext | None = None,
 ):
-    """Prepare visual coordinates, or reuse both endpoints sampled by input_geometry in context."""
+    """For hitboxes, call input_geometry on both endpoints first with the same context."""
     camera = context.layout if context is not None else current_layout_transform()
     result.projection.prepare(camera)
     _prepare_note_elevation(head, camera, result.projection, result.head, context)

@@ -83,7 +83,6 @@ from sekai.lib.timescale import (
     locate_target,
 )
 from sekai.lib.timescale_consumer import (
-    note_progress,
     note_visibility_end,
     note_visibility_start,
     note_visual_spawn_time,
@@ -133,8 +132,7 @@ class BaseNote(PlayArchetype):
 
     trajectory_first: TrajectoryCache = entity_memory()
     trajectory_second: TrajectoryCache = entity_memory()
-    # Attachment progress is linear for elevation and time, eased for lane and size.
-    # Unattached heads use the default fraction of zero.
+    # Zero for unattached heads.
     head_ease_frac: float = entity_data()
     attach_eased_frac: float = entity_data()
 
@@ -748,14 +746,6 @@ class BaseNote(PlayArchetype):
         if self.should_play_hit_effects:
             PlayLevelMemory.last_note_sfx_time = time()
 
-    @property
-    def progress(self) -> float:
-        return note_progress(self, self.trajectory_first, self.trajectory_second, time())
-
-    @property
-    def visual_progress(self) -> float:
-        return self.progress - self.visual_y_offset
-
     def _basic_visual_lane_at(self, t: float) -> float:
         if self.stage_ref.index <= 0:
             return self.lane
@@ -908,24 +898,6 @@ class BaseNote(PlayArchetype):
     @property
     def tail_ease_frac(self) -> float:
         return self.head_ease_frac if self.is_attached else 1.0
-
-    @property
-    def effective_attach_head(self) -> BaseNote:
-        ref = +EntityRef[BaseNote]
-        if self.is_attached:
-            ref @= self.attach_head_ref
-        else:
-            ref @= self.ref()
-        return ref.get()
-
-    @property
-    def effective_attach_tail(self) -> BaseNote:
-        ref = +EntityRef[BaseNote]
-        if self.is_attached:
-            ref @= self.attach_tail_ref
-        else:
-            ref @= self.ref()
-        return ref.get()
 
 
 @level_memory

@@ -97,6 +97,7 @@ from sekai.lib.slot_effect import (
     draw_slot_glow_effect,
 )
 from sekai.lib.timescale import group_force_note_speed, group_hide_notes
+from sekai.lib.timescale_consumer import note_visual_progress
 from sekai.lib.timescale_visibility import VisibilitySource, get_sources_visual_spawn_time, group_index
 
 if TYPE_CHECKING:
@@ -349,14 +350,6 @@ def get_visual_spawn_time(
     return get_sources_visual_spawn_time(sources, target_time)
 
 
-def get_attach_frac(
-    head_target_time: float,
-    tail_target_time: float,
-    target_time: float,
-) -> float:
-    return safe_unlerp_clamped(head_target_time, tail_target_time, target_time)
-
-
 def get_attach_frac_for_note(
     head_beat: float,
     tail_beat: float,
@@ -370,7 +363,7 @@ def get_attach_frac_for_note(
     # Only exact authored beat equality switches to elevation.
     if head_beat == tail_beat:
         return safe_unlerp_clamped(head_elevation, tail_elevation, elevation)
-    return get_attach_frac(head_target_time, tail_target_time, target_time)
+    return safe_unlerp_clamped(head_target_time, tail_target_time, target_time)
 
 
 def get_attach_params(
@@ -386,7 +379,6 @@ def get_attach_params(
 
 
 def prepare_note_attachment(note: BaseNote | WatchBaseNote):
-    """Resolve both parent notes before computing the linear and eased fractions."""
     attach_head = note.attach_head_ref.get()
     attach_tail = note.attach_tail_ref.get()
     attach_head.init_data()
@@ -402,6 +394,7 @@ def prepare_note_attachment(note: BaseNote | WatchBaseNote):
         attach_tail.elevation,
         note.elevation,
     )
+    # Lane and size follow the curve. Alpha and y offset use the original fraction.
     note.attach_eased_frac = ease(note.connector_ease, note.head_ease_frac)
     lane, size = get_attach_params(
         head_lane=attach_head._basic_visual_lane_at(note.target_time),
@@ -431,7 +424,7 @@ def draw_visual_note(note: BaseNote | WatchBaseNote):
     render_lane, render_size = note.visual_extents
     if render_size <= 0:
         return
-    visual_progress = note.visual_progress
+    visual_progress = note_visual_progress(note, note.trajectory_first, note.trajectory_second, time())
     if not DynamicLayout.progress_start <= visual_progress <= DynamicLayout.progress_cutoff:
         return
 
