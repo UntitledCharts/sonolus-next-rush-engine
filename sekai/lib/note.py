@@ -96,7 +96,7 @@ from sekai.lib.slot_effect import (
     draw_slot_effect,
     draw_slot_glow_effect,
 )
-from sekai.lib.timescale import group_force_note_speed, group_hide_notes
+from sekai.lib.timescale import group_force_note_speed, group_hide_notes, locate_target, timescale_group_archetype
 from sekai.lib.timescale_consumer import note_visual_progress
 from sekai.lib.timescale_visibility import VisibilitySource, get_sources_visual_spawn_time, group_index
 
@@ -376,6 +376,15 @@ def get_attach_params(
     lane = lerp(head_lane, tail_lane, eased_frac)
     size = max(0.0, lerp(head_size, tail_size, eased_frac))
     return lane, size
+
+
+def prepare_note_timescale(note: BaseNote | WatchBaseNote):
+    # An empty group only affects travel if it overrides the note speed.
+    if note.timescale_group.index > 0:
+        group = timescale_group_archetype().at(note.timescale_group.index)
+        if group.first_ref.index == 0 and group.force_note_speed == 0:
+            note.timescale_group.index = 0
+    note.target_position = locate_target(note.timescale_group, note.target_time)
 
 
 def prepare_note_attachment(note: BaseNote | WatchBaseNote):

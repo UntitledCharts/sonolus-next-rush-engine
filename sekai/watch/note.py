@@ -54,6 +54,7 @@ from sekai.lib.note import (
     mirror_flick_direction,
     play_note_hit_effects,
     prepare_note_attachment,
+    prepare_note_timescale,
     schedule_note_auto_sfx,
     schedule_note_sfx,
     schedule_note_slot_effects,
@@ -80,7 +81,6 @@ from sekai.lib.stage import (
 from sekai.lib.timescale import (
     TargetPosition,
     TrajectoryCache,
-    locate_target,
 )
 from sekai.lib.timescale_consumer import (
     note_visibility_end,
@@ -160,7 +160,7 @@ class WatchBaseNote(WatchArchetype):
         self.target_time = beat_to_time(self.beat)
         self.visual_end_time = self.target_time
 
-        self.target_position = locate_target(self.timescale_group, self.target_time)
+        prepare_note_timescale(self)
 
         if self.stage_ref.index > 0:
             self.rel_lane = self.lane

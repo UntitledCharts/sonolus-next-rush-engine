@@ -61,6 +61,7 @@ from sekai.lib.note import (
     mirror_flick_direction,
     play_note_hit_effects,
     prepare_note_attachment,
+    prepare_note_timescale,
     schedule_note_auto_sfx,
 )
 from sekai.lib.note_geometry import input_geometry, note_stage_params, visual_stage_transform
@@ -80,7 +81,6 @@ from sekai.lib.stage import (
 from sekai.lib.timescale import (
     TargetPosition,
     TrajectoryCache,
-    locate_target,
 )
 from sekai.lib.timescale_consumer import (
     note_visibility_end,
@@ -187,7 +187,7 @@ class BaseNote(PlayArchetype):
             self.input_interval = Interval(window_start_time, self.target_time) + input_offset()
             self.unadjusted_input_interval = Interval(window_start_time, self.target_time)
 
-        self.target_position = locate_target(self.timescale_group, self.target_time)
+        prepare_note_timescale(self)
 
         if self.stage_ref.index > 0:
             self.rel_lane = self.lane
