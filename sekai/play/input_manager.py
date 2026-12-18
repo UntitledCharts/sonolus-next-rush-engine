@@ -65,10 +65,22 @@ def is_allowed_empty(touch: Touch) -> bool:
     return touch.id not in InputState.disallowed_empty_touches
 
 
-def is_allowed_release(touch: Touch, target_time: float) -> bool:
+def is_allowed_release(touch: Touch, target_note: note.BaseNote) -> bool:
     if touch.id not in InputState.disallowed_release_touches:
         return True
-    return InputState.disallowed_release_touches[touch.id] <= target_time
+    if InputState.disallowed_release_touches[touch.id] <= target_note.target_time:
+        return True
+    if target_note.active_head_ref.index <= 0:
+        return False
+
+    # Ignore the lockout if no finger remains inside the slide.
+    bounds = target_note.active_head_ref.get().active_connector_info.input_bounds
+    ongoing = False
+    for other in processed_touches():
+        if not other.ended and bounds.contains_point(other.position):
+            ongoing = True
+            break
+    return not ongoing
 
 
 class InputManager(PlayArchetype):
@@ -83,8 +95,8 @@ class InputManager(PlayArchetype):
     @callback(order=-1)
     def touch(self):
         update_input_state()
-        preassign_taps()
-        preassign_releases()
+        preassign_inputs(release=False)
+        preassign_inputs(release=True)
 
 
 def update_input_state():
@@ -107,16 +119,17 @@ def update_input_state():
         InputState.disallowed_release_touches[touch.id] = until_time
 
 
-def preassign_taps():
-    active = note.NoteMemory.active_tap_input_notes
+def preassign_inputs(*, release: bool):
+    active = note.NoteMemory.active_release_input_notes if release else note.NoteMemory.active_tap_input_notes
     if len(active) == 0:
         return
     active.sort(key=lambda ref: ref.get().target_time)
 
     touch_count = min(INPUT_SLOTS, len(processed_touches()))
-    input_assigned = +Array[bool, Dim[INPUT_SLOTS]]
+    available = +Array[bool, Dim[INPUT_SLOTS]]
     for i in range(touch_count):
-        input_assigned[i] = not processed_touches()[i].started
+        touch = processed_touches()[i]
+        available[i] = touch.ended if release else touch.started
 
     scores = +Array[float, Dim[INPUT_SLOTS]]
     preferred = +Array[int, Dim[INPUT_SLOTS]]
@@ -128,7 +141,7 @@ def preassign_taps():
             preferred[i] = -1
 
         for i in range(touch_count):
-            if input_assigned[i]:
+            if not available[i]:
                 continue
             touch = processed_touches()[i]
             for note_i in range(len(active)):
@@ -138,6 +151,8 @@ def preassign_taps():
                 if not target_note.hitbox.bounds.contains_point(touch.position):
                     continue
                 if touch.time not in target_note.unadjusted_input_interval:
+                    continue
+                if release and not is_allowed_release(touch, target_note):
                     continue
                 score = (
                     segment_closeness_score(touch.position, target_note.hitbox.target) / DynamicLayout.w_scale
@@ -164,88 +179,11 @@ def preassign_taps():
             target_note = active[note_i].get()
             touch = processed_touches()[i]
             disallow_empty(touch)
-            if not is_head(target_note.kind):
+            if not release and not is_head(target_note.kind):
                 disallow_release(touch, target_note.target_time + SLIDE_END_LOCKOUT_DURATION)
             target_note.captured_touch_id = touch.id
-            target_note.captured_touch_time = min(touch.time, touch.start_time)
-            input_assigned[i] = True
-            any_assigned = True
-
-        if not any_assigned:
-            break
-
-
-def preassign_releases():
-    active = note.NoteMemory.active_release_input_notes
-    if len(active) == 0:
-        return
-    active.sort(key=lambda ref: ref.get().target_time)
-
-    touch_count = min(INPUT_SLOTS, len(processed_touches()))
-    input_assigned = +Array[bool, Dim[INPUT_SLOTS]]
-    for i in range(touch_count):
-        input_assigned[i] = not processed_touches()[i].ended
-
-    scores = +Array[float, Dim[INPUT_SLOTS]]
-    preferred = +Array[int, Dim[INPUT_SLOTS]]
-
-    # Each successful round assigns at least one remaining touch.
-    for _ in range(touch_count):
-        for i in range(touch_count):
-            scores[i] = 0.0
-            preferred[i] = -1
-
-        for i in range(touch_count):
-            if input_assigned[i]:
-                continue
-            touch = processed_touches()[i]
-            for note_i in range(len(active)):
-                target_note = active[note_i].get()
-                if target_note.captured_touch_id != 0:
-                    continue
-                if not target_note.hitbox.bounds.contains_point(touch.position):
-                    continue
-                if touch.time not in target_note.unadjusted_input_interval:
-                    continue
-                ignore_lockout = False
-                if target_note.active_head_ref.index > 0:
-                    head_bounds = target_note.active_head_ref.get().active_connector_info.input_bounds
-                    ongoing = False
-                    for t in processed_touches():
-                        if not t.ended and head_bounds.contains_point(t.position):
-                            ongoing = True
-                            break
-                    ignore_lockout = not ongoing
-                if not ignore_lockout and not is_allowed_release(touch, target_note.target_time):
-                    continue
-                score = (
-                    segment_closeness_score(touch.position, target_note.hitbox.target) / DynamicLayout.w_scale
-                    + (time() - target_note.target_time) / INPUT_SCORE_TIME_SCALE
-                )
-                if preferred[i] == -1 or score > scores[i]:
-                    scores[i] = score
-                    preferred[i] = note_i
-
-        any_assigned = False
-        for i in range(touch_count):
-            note_i = preferred[i]
-            if note_i < 0:
-                continue
-            is_best = True
-            for j in range(touch_count):
-                if j == i or preferred[j] != note_i:
-                    continue
-                if scores[j] > scores[i] or (scores[j] == scores[i] and j < i):
-                    is_best = False
-                    break
-            if not is_best:
-                continue
-            target_note = active[note_i].get()
-            touch = processed_touches()[i]
-            disallow_empty(touch)
-            target_note.captured_touch_id = touch.id
-            target_note.captured_touch_time = touch.time
-            input_assigned[i] = True
+            target_note.captured_touch_time = touch.time if release else min(touch.time, touch.start_time)
+            available[i] = False
             any_assigned = True
 
         if not any_assigned:
