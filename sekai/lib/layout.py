@@ -107,6 +107,8 @@ class DynamicLayout:
     # Current-frame projection rotates by the negative of the camera angle.
     camera_cos: float
     camera_sin: float
+    rotation_pivot: Vec2
+    center_lift: float
     stage_tilt: float
     slice_start: float
     slice_spawn: float
@@ -402,6 +404,19 @@ def rotation_center_terms(
     )
 
 
+def stage_offset(
+    w_scale: float,
+    x_lane_translate: float,
+    y_lane_translate: float,
+    center_weight: float,
+    center_judge_y: float,
+) -> Vec2:
+    return Vec2(
+        x_lane_translate * w_scale,
+        y_lane_translate * w_scale - center_weight * center_judge_y,
+    )
+
+
 def compute_stage_transform(
     camera: LayoutTransform,
     stage_rotate: float,
@@ -418,10 +433,9 @@ def compute_stage_transform(
 ) -> StageTransform:
     projection = elevation_projection(camera, elevation)
     center_judge_y = centered_judge_line_lift(camera)
-    offset = Vec2(
-        x_lane_translate * camera.w_scale,
-        y_lane_translate * camera.w_scale - center_weight * center_judge_y,
-    ).rotate(-camera.rotate)
+    offset = stage_offset(camera.w_scale, x_lane_translate, y_lane_translate, center_weight, center_judge_y).rotate(
+        -camera.rotate
+    )
     pivot = projection.apply(stage_rotation_pivot(camera))
     tx = offset.x
     ty = offset.y
@@ -622,9 +636,12 @@ class StageTransformPreparation(Record):
             shared.center_judge_y,
             params.center_weight,
         )
-        self.offset @= Vec2(
-            params.x_lane_translate * camera.w_scale,
-            params.y_lane_translate * camera.w_scale - params.center_weight * shared.center_judge_y,
+        self.offset @= stage_offset(
+            camera.w_scale,
+            params.x_lane_translate,
+            params.y_lane_translate,
+            params.center_weight,
+            shared.center_judge_y,
         ).rotate(-camera.rotate)
 
     def at(self, projection: StageScreenTransform, unprojected_pivot: Vec2) -> StageTransform:
@@ -1012,6 +1029,9 @@ def refresh_layout():
 
     DynamicLayout.camera_cos = cos(-DynamicLayout.rotate)
     DynamicLayout.camera_sin = sin(-DynamicLayout.rotate)
+    current = current_layout_transform()
+    DynamicLayout.rotation_pivot @= stage_rotation_pivot(current)
+    DynamicLayout.center_lift = centered_judge_line_lift(current)
     DynamicLayout.scaled_note_h = DynamicLayout.note_h * DynamicLayout.h_scale
 
     if stage_cover_amount():

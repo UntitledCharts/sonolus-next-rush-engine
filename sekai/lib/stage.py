@@ -52,6 +52,7 @@ from sekai.lib.layout import (
     rotate_with_camera,
     stage_aspect_ratio_locked,
     stage_cover_amount,
+    stage_offset,
     test_aspect_active,
     tilt_depth,
     tilt_widened_edge,
@@ -348,8 +349,49 @@ class StageSharedProps(Record):
     rotation_center_x_offset: float
     rotation_center_y_offset: float
 
+    def uses_camera_pivot(self, elevation_offset: float) -> bool:
+        if self.elevation + elevation_offset != 0:
+            return False
+        # With no tilt the default rotation center on lane zero is the camera pivot.
+        return self.rotate == 0 or (
+            current_stage_tilt() == 0
+            and self.lane == 0
+            and self.rotation_center.start == StageRotationCenter.MASK_CENTER
+            and self.rotation_center.end == StageRotationCenter.MASK_CENTER
+            and self.rotation_center_x_offset == 0
+            and self.rotation_center_y_offset == 0
+        )
+
+    def camera_transform(self) -> StageTransform:
+        # Unrotated stages still need the pivot for blends with rotating stages.
+        pivot = DynamicLayout.rotation_pivot
+        offset = +Vec2
+        if self.x_lane_translate != 0 or self.y_lane_translate != 0 or self.center_weight != 0:
+            offset @= rotate_with_camera(
+                stage_offset(
+                    DynamicLayout.w_scale,
+                    self.x_lane_translate,
+                    self.y_lane_translate,
+                    self.center_weight,
+                    DynamicLayout.center_lift,
+                )
+            )
+        return StageTransform(
+            sr=self.rotate,
+            px=pivot.x,
+            py=pivot.y,
+            tx=offset.x,
+            ty=offset.y,
+            projection=+IDENTITY_STAGE_SCREEN_TRANSFORM,
+        )
+
     def stage_transform(self, elevation_offset: float = 0.0) -> StageTransform:
-        return _stage_transform(self, elevation_offset)
+        result = +StageTransform
+        if self.uses_camera_pivot(elevation_offset):
+            result @= self.camera_transform()
+        else:
+            result @= _stage_transform(self, elevation_offset)
+        return result
 
     def has_transform(self) -> bool:
         return _has_transform(self)
