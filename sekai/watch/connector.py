@@ -75,7 +75,6 @@ class WatchConnector(WatchArchetype):
     identity_stage: bool = entity_data()
     band_rel_lane: float = entity_data()
     band_radius: float = entity_data()
-    start_time: float = entity_data()
     scheduled_spawn_time: float = entity_data()
     end_time: float = entity_data()
     visual_active_interval: Interval = entity_data()
@@ -91,7 +90,6 @@ class WatchConnector(WatchArchetype):
 
     @callback(order=1)
     def preprocess(self):
-        self.start_time = inf
         self.scheduled_spawn_time = inf
         if DISABLE_NOTES or not connector_notes_ready(self):
             return
@@ -118,23 +116,19 @@ class WatchConnector(WatchArchetype):
 
     @callback(order=-1)
     def update_sequential(self):
-        if time() < self.start_time:
+        if self.active_head_ref.index <= 0:
             return
-        if self.active_head_ref.index > 0 and time() in self.visual_active_interval:
+        if time() in self.visual_active_interval:
             # Callback order decides which connector wins when visual intervals overlap.
             self.active_connector_info.visual_connector_index = self.index + 1
             self.active_connector_info.visual_update_time = time()
             self.active_connector_info.connector_kind = self.kind
-        if (
-            self.active_head_ref.index > 0
-            and self.active_connector_info.visual_connector_index == self.index + 1
-            and group_hide_notes(self.segment_head.timescale_group)
+        if self.active_connector_info.visual_connector_index == self.index + 1 and group_hide_notes(
+            self.segment_head.timescale_group
         ):
             self.active_connector_info.connector_kind = ConnectorKind.NONE
 
     def update_parallel(self):
-        if time() < self.start_time:
-            return
         self.draw_hitbox()
         if time() < self.visual_active_interval.end or self.segment_head.segment_through_judge_line:
             segment_head = self.segment_head
@@ -322,8 +316,6 @@ class WatchSlideManager(WatchArchetype):
         if info.visual_connector_index > 0 and info.visual_update_time == time():
             connector = EntityRef[WatchConnector](index=info.visual_connector_index - 1).get()
             update_visual_head(self, connector)
-        if time() < self.active_head.target_time:
-            return
         segment_transform, segment_note_alpha = active_segment_transform_and_note_alpha(self, skipping=skipping)
         head_transform = segment_transform.to_screen_transform()
         connector_kind = (

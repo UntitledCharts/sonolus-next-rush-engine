@@ -95,7 +95,6 @@ class Connector(PlayArchetype):
 
     @callback(order=1)
     def preprocess(self):
-        self.start_time = inf
         self.scheduled_spawn_time = inf
         if DISABLE_NOTES or not connector_notes_ready(self):
             return
@@ -138,7 +137,7 @@ class Connector(PlayArchetype):
                 case _:
                     assert_never(base_kind)
 
-        prepare_connector_lifetime(self, play_offset=input_offset())
+        self.start_time = prepare_connector_lifetime(self, play_offset=input_offset())
         if self.head_ref.index == self.active_head_ref.index:
             extend_note_chain_stage_windows(
                 self.active_head, self.active_head.target_time, self.active_tail.target_time
@@ -163,13 +162,13 @@ class Connector(PlayArchetype):
 
     @callback(order=-1)
     def update_sequential(self):
-        if time() < self.start_time:
-            return
         if time() >= self.end_time:
             self.despawn = True
             return
 
-        if self.active_head_ref.index > 0:
+        if self.active_head_ref.index > 0 and time() >= min(
+            self.input_active_interval.start, self.visual_active_interval.start
+        ):
             if time() in self.input_active_interval:
                 self.active_connector_info.input_bounds @= compute_slide_input_bounds(
                     self.ease_type,
@@ -200,12 +199,9 @@ class Connector(PlayArchetype):
                 self.active_connector_info.connector_kind = ConnectorKind.NONE
 
     def update_parallel(self):
-        if time() < self.start_time and self.active_head_ref.index <= 0:
-            return
         if self.despawn:
             return
-        if time() >= self.start_time:
-            self.draw_hitbox()
+        self.draw_hitbox()
         if time() < self.visual_active_interval.end or self.segment_head.segment_through_judge_line:
             segment_head = self.segment_head
             if self.active_head_ref.index > 0:
@@ -324,12 +320,12 @@ class SlideManager(PlayArchetype):
             self.last_effect_kind = ConnectorKind.NONE
             self.despawn = True
             return
+        if time() < self.active_head.target_time:
+            return
         info = self.active_head.active_connector_info
         if info.visual_connector_index > 0 and info.visual_update_time == time():
             connector = EntityRef[Connector](index=info.visual_connector_index - 1).get()
             update_visual_head(self, connector)
-        if time() < self.active_head.target_time:
-            return
         segment_transform, segment_note_alpha = active_segment_transform_and_note_alpha(self)
         head_transform = segment_transform.to_screen_transform()
         match get_connector_base_kind(info.connector_kind):

@@ -842,7 +842,11 @@ def prepare_note_connector(connector: Connector | WatchConnector):
             connector.stopped_progress.prepare(head, tail)
 
 
-def prepare_connector_lifetime(connector: Connector | WatchConnector, *, play_offset: float | None = None):
+def prepare_connector_lifetime(connector: Connector | WatchConnector, *, play_offset: float | None = None) -> float:
+    """Schedule the connector and return when its ribbon can first draw.
+
+    Play can spawn it earlier to own a slide or update its replay stream.
+    """
     head, tail = connector.head, connector.tail
     group = connector.segment_head.timescale_group
     active_start = connector.visual_active_interval.start
@@ -854,7 +858,7 @@ def prepare_connector_lifetime(connector: Connector | WatchConnector, *, play_of
         connector.end_time = connector_visibility_end(head, tail, group, connector.end_time, start)
         start = connector_visibility_start(head, tail, group, start, connector.end_time)
         if start >= connector.end_time or connector.end_time <= MIN_START_TIME:
-            return
+            return inf
 
     spawn = start
     if play_offset is not None and connector.active_head_ref.index > 0:
@@ -871,9 +875,9 @@ def prepare_connector_lifetime(connector: Connector | WatchConnector, *, play_of
     register_group_window(group, spawn, connector.end_time)
 
     # Keep the stage and group windows even if the ribbon can skip updates.
-    connector.start_time = start
-    trim_guide_lifetime(connector)
+    trim_guide_lifetime(connector, start)
     connector.scheduled_spawn_time = active_start if is_collapsed_slide(connector) else spawn
+    return start
 
 
 def is_collapsed_slide(connector: Connector | WatchConnector) -> bool:
@@ -886,7 +890,7 @@ def is_collapsed_slide(connector: Connector | WatchConnector) -> bool:
     )
 
 
-def trim_guide_lifetime(connector: Connector | WatchConnector):
+def trim_guide_lifetime(connector: Connector | WatchConnector, start: float):
     """Despawn a guide once both ends are past the judge line and cannot return to the screen."""
     if (
         connector.active_head_ref.index > 0
@@ -914,7 +918,7 @@ def trim_guide_lifetime(connector: Connector | WatchConnector):
     offset = max(0.0, basic_note_offset_bounds(head).end, basic_note_offset_bounds(tail).end)
     distance = (conservative_progress_bounds().end - 1 + offset) * group_preempt_time(head.timescale_group)
     end = connector.visual_active_interval.end + distance / speed + SPAWN_PADDING
-    if connector.start_time < end < connector.end_time:
+    if start < end < connector.end_time:
         connector.end_time = end
 
 
