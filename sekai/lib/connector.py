@@ -2665,6 +2665,18 @@ def draw_connector_default(
             )
         segment_count = connector_segment_count(geometry_detail, alpha_range, quality, path_length)
 
+    def sample(segment_frac: float, target_frac: float, interp_frac: float):
+        lane = lerp(head_lane, tail_lane, interp_frac)
+        size = lerp(head_size, tail_size, interp_frac)
+        travel = approach(lerp(start_visual_progress, end_visual_progress, segment_frac))
+        alpha = lerp(head_alpha, tail_alpha, target_frac)
+        target_time = lerp(head_target_time, tail_target_time, target_frac)
+        return lane, size, travel, alpha, target_time
+
+    def opacity(alpha: float, next_alpha: float, target_time: float, next_target_time: float) -> float:
+        a = get_alpha((target_time + next_target_time) / 2) * alpha_option
+        return clamp((alpha + next_alpha) / 2 * a, 0, 1)
+
     last_travel = start_travel
     last_lane = start_lane
     last_size = start_size
@@ -2712,6 +2724,36 @@ def draw_connector_default(
                 end_tip=end_size == 0,
             )
             return
+
+        # One uniform span needs no mask or subdivision checks between samples.
+        # Easing can overshoot in lane and width, but travel still decreases toward the tail.
+        if (
+            full_ease
+            and start_travel >= end_travel
+            and geometry_detail * quality <= CONNECTOR_CURVE_PIECE_THRESHOLD
+            and len(sample_fracs) == 0
+        ):
+            i = 0
+            step = 1 / segment_count
+            while i < segment_count:
+                i += 1
+                frac = i * step
+                next_frac = lerp(start_frac, end_frac, frac)
+                interp_frac = ease(ease_type, next_frac)
+                lane, size, travel, next_alpha, next_target_time = sample(frac, next_frac, interp_frac)
+                left, right = +render_cache.left, +render_cache.right
+                render_cache.project_fixed_edge(lane, size, travel, has_transform)
+                a = opacity(last_alpha, next_alpha, last_target_time, next_target_time)
+                if a > 0 and (last_size > 0 or size > 0):
+                    quad = Quad(bl=left, br=right, tl=render_cache.left, tr=render_cache.right)
+                    draw_connector_quad(
+                        quad, visual_state, normal_sprite, active_sprite, fixed_z_normal, fixed_z_active, a
+                    )
+                last_size = size
+                last_target_time = next_target_time
+                last_alpha = next_alpha
+            return
+
     # Use fewer segments where the curve bends less.
     piece_counts = VarArray[int, Dim[CONNECTOR_CURVE_PIECES]].new()
     geometry_count = ceil(geometry_detail * quality)
@@ -2767,15 +2809,10 @@ def draw_connector_default(
                 next_interp_frac = get_connector_interp_frac_from_eased_endpoints(
                     ease_type, head_eased, tail_eased, next_ease_frac, next_frac
                 )
-            next_visual_progress = lerp(start_visual_progress, end_visual_progress, segment_frac)
-            next_travel = approach(next_visual_progress)
-            next_lane = lerp(head_lane, tail_lane, next_interp_frac)
-            next_size = lerp(head_size, tail_size, next_interp_frac)
-            next_alpha = lerp(head_alpha, tail_alpha, next_frac)
-            next_target_time = lerp(head_target_time, tail_target_time, next_frac)
-
-            opacity = get_alpha((last_target_time + next_target_time) / 2) * alpha_option
-            base_a = clamp((last_alpha + next_alpha) / 2 * opacity, 0, 1)
+            next_lane, next_size, next_travel, next_alpha, next_target_time = sample(
+                segment_frac, next_frac, next_interp_frac
+            )
+            base_a = opacity(last_alpha, next_alpha, last_target_time, next_target_time)
 
             segment_mask_enabled = mask_enabled
             segment_visible = base_a > 0
