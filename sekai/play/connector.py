@@ -472,6 +472,10 @@ class Connector(PlayArchetype):
                 head_mask=head_mask,
                 tail_mask=tail_mask,
                 ease_over_elevation=self.ease_over_elevation,
+                unattached_endpoints=self.ease_over_elevation
+                and not head_passed
+                and not head.is_attached
+                and not tail.is_attached,
                 elevation_transform=elevation_transform,
                 head_alpha_frac=head_alpha_frac,
                 tail_alpha_frac=tail_alpha_frac,

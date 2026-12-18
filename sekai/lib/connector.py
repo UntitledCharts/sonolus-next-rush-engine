@@ -857,6 +857,7 @@ def draw_connector(
     render_info: ConnectorRenderInfo | None = None,
     animation_start_time: float | None = None,
     screen_transform: ConnectorScreenTransform | None = None,
+    unattached_endpoints: bool = False,
 ):
     if animation_start_time is None:
         animation_start_time = segment_head_target_time
@@ -973,6 +974,48 @@ def draw_connector(
 
     match presentation:
         case SegmentPresentation.DEFAULT:
+            # With a common depth, projection and rotation, the two screen edges
+            # are affine in the lane interpolation. Attachments can have hidden
+            # parent elevations, so matching endpoint projections alone isn't enough.
+            if (
+                elevation_dynamic
+                and unattached_endpoints
+                and ease_type == EaseType.LINEAR
+                and is_guide_connector(base_kind)
+                and head_visual_progress == tail_visual_progress
+                and head_target_time == tail_target_time
+                and head_size > 0
+                and tail_size > 0
+                and not (head_mask is not None and tail_mask is not None and head_mask.enabled and tail_mask.enabled)
+                and head_transform is not None
+                and tail_transform is not None
+                and head_transform.sr == tail_transform.sr
+                and head_transform.projection == tail_transform.projection
+            ):
+                if render_info.alpha <= 0 or max(head_alpha, tail_alpha) <= 0:
+                    return
+                travel = approach(head_visual_progress)
+                quad = layout_slide_connector_segment(head_lane, head_size, travel, tail_lane, tail_size, travel)
+                start = head_transform.to_screen_transform()
+                end = tail_transform.to_screen_transform()
+                bar = Quad(
+                    bl=start.apply(quad.bl), br=start.apply(quad.br), tl=end.apply(quad.tl), tr=end.apply(quad.tr)
+                )
+                if quad_touches_screen(bar, 0.0):
+                    z_normal.z2 += start.elevation
+                    z_active.z2 += start.elevation
+                    draw_straight_guide(
+                        bar,
+                        render_info,
+                        visual_state,
+                        z_normal,
+                        z_active,
+                        head_alpha,
+                        tail_alpha,
+                        head_target_time,
+                        animation_start_time,
+                    )
+                return
             # Split in-out steps at the jump.
             piece_count = 1
             split_frac = 1.0
@@ -2672,6 +2715,50 @@ def draw_connector_full_screen(
         draw_connector_quad(
             screen(), visual_state, normal_sprite, active_sprite, z_normal, z_active, base_a, animation_start_time
         )
+
+
+def draw_straight_guide(
+    bar: Quad,
+    style: ConnectorRenderInfo,
+    visual_state: ConnectorVisualState,
+    z_normal: ZIndexes,
+    z_active: ZIndexes,
+    head_alpha: float,
+    tail_alpha: float,
+    target_time: float,
+    animation_start_time: float,
+):
+    # Match the original bisection grid and midpoint alpha without projecting
+    # intermediate samples or allocating a fraction list.
+    count = 1
+    if min(head_alpha, tail_alpha) * style.alpha < 1:
+        detail = abs(tail_alpha - head_alpha) * style.alpha * style.quality / (2 * CONNECTOR_ALPHA_ERROR)
+        while count < detail and count < 128:
+            count *= 2
+    opacity = get_alpha(target_time) * style.alpha
+    left = +bar.bl
+    right = +bar.br
+    alpha = head_alpha
+    for i in range(1, count + 1):
+        frac = i / count
+        next_left = lerp(bar.bl, bar.tl, frac)
+        next_right = lerp(bar.br, bar.tr, frac)
+        next_alpha = lerp(head_alpha, tail_alpha, frac)
+        a = clamp((alpha + next_alpha) / 2 * opacity, 0, 1)
+        if a > 0:
+            draw_connector_quad(
+                Quad(bl=left, br=right, tl=next_left, tr=next_right),
+                visual_state,
+                style.normal_sprite,
+                style.active_sprite,
+                z_normal,
+                z_active,
+                a,
+                animation_start_time,
+            )
+        left @= next_left
+        right @= next_right
+        alpha = next_alpha
 
 
 def draw_connector_quad(

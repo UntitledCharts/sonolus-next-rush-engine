@@ -3,6 +3,7 @@
 import gzip
 import struct
 import unittest
+from math import isclose
 from typing import Any, cast
 
 from sonolus.backend.blocks import PlayBlock
@@ -79,7 +80,15 @@ def render_probe(probe, renderer, style=None):
         if probe.geometry == 4:
             tail.projection.a12 = 0.2
             tail.projection.elevation = 2
-    mask = VisualMask(-2, 2, probe.geometry == 3, 1)
+    bar = probe.geometry in {5, 6, 7, 8}
+    if bar:
+        head.projection.elevation = 5.375
+        head.projection.a12 = 0.6
+        tail @= head
+        tail.ty = -0.24
+        if probe.geometry == 7:
+            tail.sr = 0.75
+    mask = VisualMask(-2, 2, probe.geometry in {3, 8}, 1)
 
     def elevation_transform(interp_frac, elevation_frac):
         return blend_stage_transform(head, tail, elevation_frac)
@@ -100,9 +109,11 @@ def render_probe(probe, renderer, style=None):
         tail_ease_frac=1,
         segment_head_target_time=10,
         segment_head_lane=probe.segment_lane,
-        segment_head_alpha=0.4,
+        segment_head_alpha=1 if bar else 0.4,
         segment_tail_target_time=10 + probe.duration,
-        segment_tail_alpha=0.9,
+        segment_tail_alpha=0.5 if bar else 0.9,
+        head_alpha_frac=0.0 if bar else -1.0,
+        tail_alpha_frac=1.0 if bar else -1.0,
         layer=probe.layer,
         presentation=probe.presentation,
         bypass_tail_target_time_check=True,
@@ -113,7 +124,8 @@ def render_probe(probe, renderer, style=None):
         head_mask=mask,
         tail_mask=mask,
         shared_transform=probe.geometry in {0, 1, 3},
-        ease_over_elevation=probe.geometry == 4,
+        ease_over_elevation=probe.geometry == 4 or bar,
+        unattached_endpoints=bar and probe.geometry != 6,
         elevation_transform=elevation_transform,
         render_info=style,
     )
@@ -166,7 +178,7 @@ def prepare_probe(compiled, archetype_index, values, *, missing_sprites=False, o
     runner = RenderCounter(missing_sprites)
     runner.blocks = {block: [0.0] * 8192 for block in PlayBlock}
     runner.blocks[PlayBlock.EngineRom] = rom
-    runner.blocks[PlayBlock.RuntimeEnvironment][:3] = [16 / 9, 0, 0]
+    runner.blocks[PlayBlock.RuntimeEnvironment][:3] = [0, 16 / 9, 0]
     for name, field in vars(type(Options)).items():
         if hasattr(field, "info") and hasattr(field, "index"):
             runner.set(PlayBlock.LevelOption, field.index, (options or {}).get(name, field.info.default))
@@ -267,6 +279,47 @@ class ConnectorRenderStyleTests(unittest.TestCase):
                     presentation == SegmentPresentation.DEFAULT and active
                 )
                 assert visible
+
+    def test_same_beat_guide_preserves_bisection_opacity_and_depth(self):
+        # No Signal's straight bars join translated stages at equal height.
+        values = default_probe_values(
+            kind=ConnectorKind.GUIDE_NEUTRAL,
+            ease_type=EaseType.LINEAR,
+            head_lane=6.125,
+            tail_lane=6.125,
+            head_size=0.125,
+            tail_size=0.125,
+            head_progress=1,
+            tail_progress=1,
+            duration=0,
+        )
+
+        def render(geometry, alpha, quality):
+            runner, node = prepare_probe(
+                self.compiled,
+                1,
+                values | {"geometry": geometry},
+                options={"guide_alpha": alpha, "guide_quality": quality},
+            )
+            runner.set(PlayBlock.RuntimeUpdate, 0, 9)
+            runner.ops = 0
+            runner.run(node)
+            return runner
+
+        for alpha, quality, count in ((0.6, 1, 32), (1, 2, 128), (0.35, 0.5, 16), (0, 1, 0)):
+            runner = render(5, alpha, quality)
+            assert len(runner.draws) == count
+            for i, row in enumerate(runner.draws):
+                assert isclose(row[10], alpha * (1 - 0.5 * (i + 0.5) / count))
+                assert isclose(row[2], -0.1 - 0.24 * i / count)
+                assert isclose(row[4], -0.1 - 0.24 * (i + 1) / count)
+        fast = render(5, 0.6, 1)
+        generic = render(6, 0.6, 1)
+        assert fast.ops * 2 < generic.ops
+        assert fast.draws[0][9] == generic.draws[0][9]
+        assert fast.draws[0][11:] == generic.draws[0][11:]
+        assert render(7, 0.6, 1).draws != fast.draws
+        assert not render(8, 0.6, 1).draws
 
     def test_cached_style_reduces_render_work(self):
         values = default_probe_values(state=ConnectorVisualState.ACTIVE)
