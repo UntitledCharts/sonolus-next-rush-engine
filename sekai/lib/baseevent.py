@@ -69,7 +69,7 @@ def query_event_list[T: BaseEvent, K: float](
     *,
     cursor: EntityRef | None = None,
 ) -> tuple[EntityRef[T], EntityRef[T]]:  # pyright: ignore[reportInvalidTypeArguments]
-    """Find the events bracketing key. An optional cursor must belong to this list."""
+    """Find the events bracketing key. Reuse a cursor only within the same event list."""
     ref_type = type(first_ref)
     a = ref_type(0)
     b = ref_type(0)
@@ -77,8 +77,7 @@ def query_event_list[T: BaseEvent, K: float](
     if first_ref.index <= 0:
         return result
     if cursor is not None and cursor.index > 0:
-        # Consecutive frames usually stay in this interval or advance one event.
-        # Check both bounds so seeks and duplicate keys still use the full search.
+        # Try the cached interval and the next one before searching the skip list.
         a.index = cursor.index
         if _at_or_before(accessor(a.get()), key, strict):
             b.index = a.get().next_ref.index

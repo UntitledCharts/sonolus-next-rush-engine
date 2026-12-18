@@ -66,10 +66,9 @@ class RunSummary(Record):
 
 
 class TrajectoryCache(Record):
-    """A target's distance from a fixed boundary of the current run.
+    """Distance from the current run's start or end to a fixed target.
 
-    Each consumer refreshes its cache when the run changes. Later targets use
-    the run's end, and earlier targets use its start.
+    Targets in the same run need no boundary distance.
     """
 
     run_ref: int  # 0: uninitialized; -1: before the first marker.
