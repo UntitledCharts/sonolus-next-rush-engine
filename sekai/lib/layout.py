@@ -1931,25 +1931,6 @@ def camera_layout_transform_at_time(target_time: float) -> LayoutTransform:
     return apply_test_aspect(layout_transform_at_camera(get_camera_info(target_time)))
 
 
-def compute_hitbox_at_time(
-    lane: float,
-    size: float,
-    leniency: float,
-    target_time: float,
-    y_offset: float = 0.0,
-    *,
-    stage_transform: StageScreenTransform,
-) -> Hitbox:
-    return compute_hitbox(
-        camera_layout_transform_at_time(target_time),
-        lane,
-        size,
-        leniency,
-        y_offset,
-        stage_transform=stage_transform,
-    )
-
-
 def segment_closeness_score(p: Vec2, seg: HitboxTarget) -> float:
     d = seg.r - seg.l
     length_squared = d.dot(d)

@@ -31,31 +31,16 @@ from sekai.lib.connector import (
     ConnectorKind,
     ConnectorLayer,
     SegmentPresentation,
-    get_connector_fractions,
+    compute_slide_input_bounds,
 )
 from sekai.lib.ease import EaseType, ease
 from sekai.lib.layout import (
     IDENTITY_STAGE_SCREEN_TRANSFORM,
     DynamicLayout,
-    ElevationProjectionPreparation,
     FlickDirection,
     Hitbox,
     Layout,
-    LayoutTransform,
-    NoteElevationPreparation,
-    NoteStageParams,
     StageTransform,
-    StageTransformParams,
-    blend_stage_transform,
-    blend_stage_transform_at_elevation,
-    blend_stage_transform_over_elevation,
-    camera_layout_transform_at_time,
-    compute_hitbox,
-    compute_hitbox_at_time,
-    compute_stage_transform,
-    compute_stage_transform_at_elevation,
-    current_layout_transform,
-    identity_stage_transform,
 )
 from sekai.lib.note import (
     NoteEffectKind,
@@ -81,18 +66,16 @@ from sekai.lib.note import (
     play_note_hit_effects,
     schedule_note_auto_sfx,
 )
+from sekai.lib.note_geometry import input_geometry, note_stage_params, visual_stage_transform
 from sekai.lib.note_style import NoteStyle
 from sekai.lib.options import Options
 from sekai.lib.skin import NoteSpriteSet
 from sekai.lib.stage import (
     DivisionParity,
-    InputGeometry,
     InputGeometryContext,
     JudgeLineStyle,
     VisualMask,
     get_stage_pivot_lane,
-    get_stage_props,
-    get_stage_y_offset,
     interpolate_visual_masks,
     masked_note_extents_by_limits,
 )
@@ -270,15 +253,8 @@ class BaseNote(PlayArchetype):
 
         if self.is_scored:
             schedule_note_auto_sfx(self.effect_kind, self.target_time)
-            hitbox_lane, hitbox_size = self.visual_extents_at(self.target_time)
-            self.hitbox @= compute_hitbox_at_time(
-                hitbox_lane,
-                hitbox_size,
-                get_leniency(self.kind),
-                self.target_time,
-                self.y_offset_at(self.target_time),
-                stage_transform=self.stage_transform_at(self.target_time).to_screen_transform(),
-            )
+            context = InputGeometryContext.at(self.target_time)
+            self.hitbox @= input_geometry(self, context).hitbox(context.layout, self.size, get_leniency(self.kind))
 
         if start_time < inf:
             self.extend_stage_windows(start_time - 1.0, end_time + 1.0)
@@ -508,7 +484,7 @@ class BaseNote(PlayArchetype):
                 half_offset=self.visual_half_offset,
                 single_line=self.visual_single_line,
                 lane_particles=self.visual_lane_particles,
-                stage=self.stage_params(),
+                stage=note_stage_params(self),
                 style=self.style,
             )
         if self.is_scored:
@@ -840,55 +816,10 @@ class BaseNote(PlayArchetype):
     def visual_progress(self) -> float:
         return self.progress - self.visual_y_offset
 
-    def _basic_input_geometry(self, context: InputGeometryContext) -> InputGeometry:
-        result = +InputGeometry
-        if self.stage_ref.index > 0:
-            result @= context.stage_geometry(self.stage_ref.get())
-            result.lane += self.rel_lane
-        else:
-            result.lane = self.lane
-            result.transform @= identity_stage_transform()
-        if self.elevation != 0.0:
-            result.transform @= self._basic_stage_transform_at(context.time)
-        return result
-
-    def input_geometry(self, context: InputGeometryContext) -> InputGeometry:
-        result = +InputGeometry
-        if self.is_attached:
-            head = self.attach_head_ref.get()
-            tail = self.attach_tail_ref.get()
-            head_geometry = head._basic_input_geometry(context)
-            tail_geometry = tail._basic_input_geometry(context)
-            result.lane = lerp(head_geometry.lane, tail_geometry.lane, self.attach_eased_frac)
-            result.mask @= interpolate_visual_masks(head_geometry.mask, tail_geometry.mask, self.attach_eased_frac)
-            result.y_offset = lerp(
-                head_geometry.y_offset,
-                tail_geometry.y_offset,
-                self.head_ease_frac,
-            )
-            if head.beat == tail.beat:
-                result.transform @= self.same_beat_attachment_transform(context.time)
-            else:
-                result.transform @= blend_stage_transform(
-                    head_geometry.transform,
-                    tail_geometry.transform,
-                    ease(self.connector_ease, self.head_ease_frac),
-                )
-        else:
-            result @= self._basic_input_geometry(context)
-        return result
-
     def _basic_visual_lane_at(self, t: float) -> float:
         if self.stage_ref.index <= 0:
             return self.lane
         return get_stage_pivot_lane(self.stage_ref.get(), t) + self.rel_lane
-
-    def visual_lane_at(self, t: float) -> float:
-        if self.is_attached:
-            head = self.attach_head_ref.get()
-            tail = self.attach_tail_ref.get()
-            return lerp(head._basic_visual_lane_at(t), tail._basic_visual_lane_at(t), self.attach_eased_frac)
-        return self._basic_visual_lane_at(t)
 
     @property
     def _basic_visual_lane(self) -> float:
@@ -911,21 +842,10 @@ class BaseNote(PlayArchetype):
         result = +VisualMask
         if self.stage_ref.index > 0:
             props = self.stage_ref.get().props
-            result.left = props.lane - props.width
-            result.right = props.lane + props.width
-            result.enabled = props.mask_notes
-            if result.enabled:
-                result.stage_index = self.stage_ref.index
-        return result
-
-    def _basic_visual_mask_at(self, t: float) -> VisualMask:
-        result = +VisualMask
-        if self.stage_ref.index > 0:
-            props = get_stage_props(self.stage_ref.get(), t)
-            result.left = props.lane - props.width
-            result.right = props.lane + props.width
-            result.enabled = props.mask_notes
-            if result.enabled:
+            if props.mask_notes:
+                result.enabled = True
+                result.left = props.lane - props.width
+                result.right = props.lane + props.width
                 result.stage_index = self.stage_ref.index
         return result
 
@@ -940,22 +860,6 @@ class BaseNote(PlayArchetype):
         tail_mask = self.attach_tail_ref.get()._basic_visual_mask
         result @= interpolate_visual_masks(head_mask, tail_mask, self.attach_eased_frac)
         return result
-
-    def visual_mask_at(self, t: float) -> VisualMask:
-        result = +VisualMask
-        if not self.is_attached:
-            result @= self._basic_visual_mask_at(t)
-            return result
-
-        head_mask = self.attach_head_ref.get()._basic_visual_mask_at(t)
-        tail_mask = self.attach_tail_ref.get()._basic_visual_mask_at(t)
-        result @= interpolate_visual_masks(head_mask, tail_mask, self.attach_eased_frac)
-        return result
-
-    def visual_extents_at(self, t: float) -> tuple[float, float]:
-        render_lane = self.visual_lane_at(t)
-        mask = self.visual_mask_at(t)
-        return masked_note_extents_by_limits(render_lane, self.size, mask.left, mask.right, mask.enabled)
 
     @property
     def visual_extents(self) -> tuple[float, float]:
@@ -1001,147 +905,8 @@ class BaseNote(PlayArchetype):
             )
         return self._basic_visual_note_alpha
 
-    def _basic_y_offset_at(self, t: float) -> float:
-        if self.stage_ref.index <= 0:
-            return 0.0
-        return get_stage_y_offset(self.stage_ref.get(), t)
-
-    def y_offset_at(self, t: float) -> float:
-        if self.is_attached:
-            head = self.attach_head_ref.get()
-            tail = self.attach_tail_ref.get()
-            return lerp(
-                head._basic_y_offset_at(t),
-                tail._basic_y_offset_at(t),
-                self.head_ease_frac,
-            )
-        return self._basic_y_offset_at(t)
-
-    def _basic_transform_params(self, t: float | None = None) -> StageTransformParams:
-        result = +StageTransformParams
-        result.elevation = self.elevation
-        if self.stage_ref.index > 0:
-            props = +self.stage_ref.get().props if t is None else get_stage_props(self.stage_ref.get(), t).shared()
-            result.stage_rotate = props.rotate
-            result.x_lane_translate = props.x_lane_translate
-            result.y_lane_translate = props.y_lane_translate
-            result.mask_lane = props.lane
-            result.center_weight = props.center_weight
-            result.elevation += props.elevation
-            result.rotation_center = props.rotation_center.start
-            result.next_rotation_center = props.rotation_center.end
-            result.rotation_center_progress = props.rotation_center.progress
-            result.rotation_center_x_offset = props.rotation_center_x_offset
-            result.rotation_center_y_offset = props.rotation_center_y_offset
-        return result
-
-    def effective_elevation(self, t: float | None = None) -> float:
-        if self.is_attached:
-            head = self.attach_head_ref.get()
-            tail = self.attach_tail_ref.get()
-            frac = self.head_ease_frac if head.beat == tail.beat else self.attach_eased_frac
-            return lerp(head._basic_transform_params(t).elevation, tail._basic_transform_params(t).elevation, frac)
-        return self._basic_transform_params(t).elevation
-
-    def prepare_elevation_transform(
-        self, camera: LayoutTransform, shared: ElevationProjectionPreparation, result: NoteElevationPreparation
-    ):
-        result.attached = self.is_attached
-        if self.is_attached:
-            head = self.attach_head_ref.get()
-            tail = self.attach_tail_ref.get()
-            head_params = head._basic_transform_params()
-            tail_params = tail._basic_transform_params()
-            result.head.prepare(camera, head_params, shared)
-            result.tail.prepare(camera, tail_params, shared)
-            result.time_parent = head.beat != tail.beat
-            result.frac = self.attach_eased_frac
-            result.head_elevation = head_params.elevation
-            result.tail_elevation = tail_params.elevation
-            elevation_frac = self.attach_eased_frac if result.time_parent else self.head_ease_frac
-            result.effective_elevation = lerp(head_params.elevation, tail_params.elevation, elevation_frac)
-        else:
-            params = self._basic_transform_params()
-            result.head.prepare(camera, params, shared)
-            result.effective_elevation = params.elevation
-
-    def stage_transform_at_elevation(self, elevation: float, t: float | None = None) -> StageTransform:
-        camera = current_layout_transform() if t is None else camera_layout_transform_at_time(t)
-        result = +StageTransform
-        if self.is_attached:
-            head = self.attach_head_ref.get()
-            tail = self.attach_tail_ref.get()
-            head_params = head._basic_transform_params(t)
-            tail_params = tail._basic_transform_params(t)
-            if head.beat == tail.beat:
-                result @= blend_stage_transform_at_elevation(
-                    camera, head_params, tail_params, self.attach_eased_frac, elevation
-                )
-            else:
-                # Preserve the parent height difference when moving the attachment.
-                delta = elevation - lerp(head_params.elevation, tail_params.elevation, self.attach_eased_frac)
-                result @= blend_stage_transform(
-                    compute_stage_transform_at_elevation(camera, head_params, head_params.elevation + delta),
-                    compute_stage_transform_at_elevation(camera, tail_params, tail_params.elevation + delta),
-                    self.attach_eased_frac,
-                )
-        else:
-            result @= compute_stage_transform_at_elevation(camera, self._basic_transform_params(t), elevation)
-        return result
-
-    def same_beat_attachment_transform(self, t: float | None = None) -> StageTransform:
-        head = self.attach_head_ref.get()
-        tail = self.attach_tail_ref.get()
-        return blend_stage_transform_over_elevation(
-            current_layout_transform() if t is None else camera_layout_transform_at_time(t),
-            head._basic_transform_params(t),
-            tail._basic_transform_params(t),
-            self.attach_eased_frac,
-            self.head_ease_frac,
-        )
-
-    def _basic_visual_stage_transform(self) -> StageTransform:
-        result = +StageTransform
-        if self.stage_ref.index > 0:
-            result @= self.stage_ref.get().props.stage_transform(self.elevation)
-        elif self.elevation != 0.0:
-            result @= compute_stage_transform(current_layout_transform(), 0.0, 0.0, 0.0, 0.0, elevation=self.elevation)
-        else:
-            result @= identity_stage_transform()
-        return result
-
     def visual_stage_transform(self) -> StageTransform:
-        result = +StageTransform
-        if self.is_attached:
-            head = self.attach_head_ref.get()
-            tail = self.attach_tail_ref.get()
-            if head.beat == tail.beat:
-                result @= self.same_beat_attachment_transform()
-            else:
-                result @= blend_stage_transform(
-                    head._basic_visual_stage_transform(),
-                    tail._basic_visual_stage_transform(),
-                    self.attach_eased_frac,
-                )
-        else:
-            result @= self._basic_visual_stage_transform()
-        return result
-
-    def stage_params(self, t: float | None = None) -> NoteStageParams:
-        result = +NoteStageParams
-        if self.is_attached:
-            head = self.attach_head_ref.get()
-            tail = self.attach_tail_ref.get()
-            result.head @= head._basic_transform_params(t)
-            result.tail @= tail._basic_transform_params(t)
-            result.frac = self.attach_eased_frac
-            if head.beat == tail.beat:
-                elevation = lerp(result.head.elevation, result.tail.elevation, self.head_ease_frac)
-                result.head.elevation = elevation
-                result.tail.elevation = elevation
-        else:
-            result.head @= self._basic_transform_params(t)
-        return result
+        return visual_stage_transform(self)
 
     def _basic_has_stage_transform(self) -> bool:
         return self.elevation != 0.0 or (self.stage_ref.index > 0 and self.stage_ref.get().props.has_transform())
@@ -1171,49 +936,6 @@ class BaseNote(PlayArchetype):
                 self.attach_eased_frac,
             )
         return self._basic_visual_stage_rotate
-
-    def _basic_stage_transform_at(self, t: float) -> StageTransform:
-        result = +StageTransform
-        if self.stage_ref.index > 0:
-            props = get_stage_props(self.stage_ref.get(), t)
-            result @= compute_stage_transform(
-                camera_layout_transform_at_time(t),
-                props.rotate,
-                props.x_lane_translate,
-                props.y_lane_translate,
-                props.lane,
-                props.center_weight,
-                props.elevation + self.elevation,
-                props.rotation_center.start,
-                props.rotation_center.end,
-                props.rotation_center.progress,
-                props.rotation_center_x_offset,
-                props.rotation_center_y_offset,
-            )
-        elif self.elevation != 0.0:
-            result @= compute_stage_transform(
-                camera_layout_transform_at_time(t), 0.0, 0.0, 0.0, 0.0, elevation=self.elevation
-            )
-        else:
-            result @= identity_stage_transform()
-        return result
-
-    def stage_transform_at(self, t: float) -> StageTransform:
-        result = +StageTransform
-        if self.is_attached:
-            head = self.attach_head_ref.get()
-            tail = self.attach_tail_ref.get()
-            if head.beat == tail.beat:
-                result @= self.same_beat_attachment_transform(t)
-            else:
-                result @= blend_stage_transform(
-                    head._basic_stage_transform_at(t),
-                    tail._basic_stage_transform_at(t),
-                    ease(self.connector_ease, self.head_ease_frac),
-                )
-        else:
-            result @= self._basic_stage_transform_at(t)
-        return result
 
     @property
     def visual_pivot_lane(self) -> float:
@@ -1301,67 +1023,6 @@ class BaseNote(PlayArchetype):
         else:
             ref @= self.ref()
         return ref.get()
-
-
-def compute_slide_input_bounds(ease_type: EaseType, head: BaseNote, tail: BaseNote, t: float, leniency: float) -> Quad:
-    head_ease_frac = head.head_ease_frac
-    tail_ease_frac = tail.tail_ease_frac
-    if head.beat == tail.beat and (head.has_time_attachment or tail.has_time_attachment):
-        head_ease_frac = 0.0
-        tail_ease_frac = 1.0
-    input_frac, input_interp_frac = get_connector_fractions(
-        ease_type,
-        head.target_time,
-        head_ease_frac,
-        tail.target_time,
-        tail_ease_frac,
-        t,
-    )
-    # Account for input offset by querying camera and stage geometry at the input timestamp.
-    context = InputGeometryContext.at(t)
-    head_geometry = head.input_geometry(context)
-    tail_geometry = tail.input_geometry(context)
-    input_lane = lerp(head_geometry.lane, tail_geometry.lane, input_interp_frac)
-    input_size = lerp(head.size, tail.size, input_interp_frac)
-    input_mask = interpolate_visual_masks(
-        head_geometry.mask,
-        tail_geometry.mask,
-        input_interp_frac,
-    )
-    input_lane, input_size = masked_note_extents_by_limits(
-        input_lane,
-        input_size,
-        input_mask.left,
-        input_mask.right,
-        input_mask.enabled,
-    )
-    input_y_offset = lerp(
-        head_geometry.y_offset,
-        tail_geometry.y_offset,
-        input_frac,
-    )
-    input_transform = +StageTransform
-    if head.beat == tail.beat:
-        elevation = lerp(head.effective_elevation(t), tail.effective_elevation(t), input_frac)
-        input_transform @= blend_stage_transform(
-            head.stage_transform_at_elevation(elevation, t),
-            tail.stage_transform_at_elevation(elevation, t),
-            input_interp_frac,
-        )
-    else:
-        input_transform @= blend_stage_transform(
-            head_geometry.transform,
-            tail_geometry.transform,
-            input_interp_frac,
-        )
-    return compute_hitbox(
-        context.layout,
-        input_lane,
-        input_size,
-        leniency,
-        input_y_offset,
-        stage_transform=input_transform.to_screen_transform(),
-    ).bounds
 
 
 @level_memory

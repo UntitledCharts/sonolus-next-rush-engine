@@ -23,6 +23,7 @@ from sekai.lib.connector import (
     ConnectorVisualState,
     DamageConnectorKind,
     SlideConnectorKind,
+    compute_slide_input_bounds,
     destroy_looped_particle,
     destroy_looped_sfx,
     draw_connector_slot_glow_effect,
@@ -220,7 +221,7 @@ class Connector(PlayArchetype):
 
         if self.active_head_ref.index > 0:
             if time() in self.input_active_interval:
-                self.active_connector_info.input_bounds @= note.compute_slide_input_bounds(
+                self.active_connector_info.input_bounds @= compute_slide_input_bounds(
                     self.ease_type,
                     self.head,
                     self.tail,

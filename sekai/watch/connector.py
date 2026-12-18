@@ -22,6 +22,7 @@ from sekai.lib.connector import (
     ConnectorVisualState,
     DamageConnectorKind,
     SlideConnectorKind,
+    compute_slide_input_bounds,
     destroy_looped_particle,
     draw_connector_slot_glow_effect,
     draw_note_connector,
@@ -252,7 +253,7 @@ class WatchConnector(WatchArchetype):
         ):
             return
         if time() in self.visual_active_interval:
-            bounds = note.compute_slide_input_bounds(
+            bounds = compute_slide_input_bounds(
                 self.ease_type,
                 self.head,
                 self.tail,

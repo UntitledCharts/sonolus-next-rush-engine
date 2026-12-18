@@ -24,6 +24,7 @@ from sekai.lib.layout import (
     IDENTITY_STAGE_SCREEN_TRANSFORM,
     TEST_ASPECT_SCALE,
     DynamicLayout,
+    Hitbox,
     Layout,
     LayoutTransform,
     StageRotationCenter,
@@ -33,7 +34,8 @@ from sekai.lib.layout import (
     StageTransformParams,
     approach,
     camera_layout_transform_at_time,
-    compute_stage_transform,
+    compute_hitbox,
+    compute_stage_transform_at_elevation,
     current_layout_transform,
     current_stage_tilt,
     hidden_amount,
@@ -213,21 +215,25 @@ def resolve_judge_line_style(style: Transition[JudgeLineStyle]) -> JudgeLineStyl
     return style.end
 
 
-def _stage_transform(props: StageProps | StageSharedProps, elevation_offset: float) -> StageTransform:
-    return compute_stage_transform(
-        current_layout_transform(),
-        props.rotate,
-        props.x_lane_translate,
-        props.y_lane_translate,
-        props.lane,
-        props.center_weight,
-        props.elevation + elevation_offset,
-        props.rotation_center.start,
-        props.rotation_center.end,
-        props.rotation_center.progress,
-        props.rotation_center_x_offset,
-        props.rotation_center_y_offset,
+def stage_transform_params(props: StageProps | StageSharedProps, elevation_offset: float) -> StageTransformParams:
+    return StageTransformParams(
+        stage_rotate=props.rotate,
+        x_lane_translate=props.x_lane_translate,
+        y_lane_translate=props.y_lane_translate,
+        mask_lane=props.lane,
+        center_weight=props.center_weight,
+        elevation=props.elevation + elevation_offset,
+        rotation_center=props.rotation_center.start,
+        next_rotation_center=props.rotation_center.end,
+        rotation_center_progress=props.rotation_center.progress,
+        rotation_center_x_offset=props.rotation_center_x_offset,
+        rotation_center_y_offset=props.rotation_center_y_offset,
     )
+
+
+def _stage_transform(props: StageProps | StageSharedProps, elevation_offset: float) -> StageTransform:
+    params = stage_transform_params(props, elevation_offset)
+    return compute_stage_transform_at_elevation(current_layout_transform(), params, params.elevation)
 
 
 def _has_transform(props: StageProps | StageSharedProps) -> bool:
@@ -268,21 +274,6 @@ class StageProps(Record):
 
     def stage_transform(self, elevation_offset: float = 0.0) -> StageTransform:
         return _stage_transform(self, elevation_offset)
-
-    def transform_params(self, elevation_offset: float = 0.0) -> StageTransformParams:
-        return StageTransformParams(
-            stage_rotate=self.rotate,
-            x_lane_translate=self.x_lane_translate,
-            y_lane_translate=self.y_lane_translate,
-            mask_lane=self.lane,
-            center_weight=self.center_weight,
-            elevation=self.elevation + elevation_offset,
-            rotation_center=self.rotation_center.start,
-            next_rotation_center=self.rotation_center.end,
-            rotation_center_progress=self.rotation_center.progress,
-            rotation_center_x_offset=self.rotation_center_x_offset,
-            rotation_center_y_offset=self.rotation_center_y_offset,
-        )
 
     def has_transform(self) -> bool:
         return _has_transform(self)
@@ -375,9 +366,16 @@ class InputGeometry(Record):
     y_offset: float
     transform: StageTransform
 
+    def hitbox(self, layout: LayoutTransform, size: float, leniency: float) -> Hitbox:
+        lane, size = masked_note_extents_by_limits(self.lane, size, self.mask.left, self.mask.right, self.mask.enabled)
+        return compute_hitbox(
+            layout, lane, size, leniency, self.y_offset, stage_transform=self.transform.to_screen_transform()
+        )
+
 
 class StageInputGeometry(Record):
     stage_index: int
+    elevation: float
     geometry: InputGeometry
 
 
@@ -396,10 +394,10 @@ class InputGeometryContext(Record):
         result.stages.clear()
         return result
 
-    def stage_geometry(self, stage: DynamicStageLike) -> InputGeometry:
+    def stage_geometry(self, stage: DynamicStageLike, elevation: float) -> InputGeometry:
         result = +InputGeometry
         for cached in self.stages:
-            if cached.stage_index == stage.index:
+            if cached.stage_index == stage.index and cached.elevation == elevation:
                 result @= cached.geometry
                 return result
 
@@ -411,21 +409,9 @@ class InputGeometryContext(Record):
         if props.mask_notes:
             result.mask.stage_index = stage.index
         result.y_offset = props.y_offset
-        result.transform @= compute_stage_transform(
-            self.layout,
-            props.rotate,
-            props.x_lane_translate,
-            props.y_lane_translate,
-            props.lane,
-            props.center_weight,
-            props.elevation,
-            props.rotation_center.start,
-            props.rotation_center.end,
-            props.rotation_center.progress,
-            props.rotation_center_x_offset,
-            props.rotation_center_y_offset,
-        )
-        self.stages.append(StageInputGeometry(stage_index=stage.index, geometry=result))
+        params = stage_transform_params(props, elevation)
+        result.transform @= compute_stage_transform_at_elevation(self.layout, params, params.elevation)
+        self.stages.append(StageInputGeometry(stage_index=stage.index, elevation=elevation, geometry=result))
         return result
 
 

@@ -59,6 +59,7 @@ from sekai.lib.layout import (
     tilt_width_factor,
     transformed_vec_at,
 )
+from sekai.lib.note_geometry import input_geometry, prepare_connector_elevation
 from sekai.lib.note_style import NoteStyle
 from sekai.lib.options import Options
 from sekai.lib.particle import ActiveParticles, get_styled_connector_particles
@@ -68,7 +69,7 @@ from sekai.lib.skin import (
     get_styled_active_connector_sprites,
     get_styled_damage_connector_sprites,
 )
-from sekai.lib.stage import VisualMask
+from sekai.lib.stage import InputGeometry, InputGeometryContext, VisualMask, interpolate_visual_masks
 from sekai.lib.timescale import iter_timescale_changes_in_group_from_time
 from sekai.lib.timescale_consumer import note_visual_progress, prepare_note_trajectories
 
@@ -154,6 +155,39 @@ def get_connector_fractions(
         target_frac,
     )
     return target_frac, interp_frac
+
+
+def compute_slide_input_bounds(
+    ease_type: EaseType, head: BaseNote | WatchBaseNote, tail: BaseNote | WatchBaseNote, t: float, leniency: float
+) -> Quad:
+    head_ease_frac = head.head_ease_frac
+    tail_ease_frac = tail.tail_ease_frac
+    if head.beat == tail.beat and (head.has_time_attachment or tail.has_time_attachment):
+        head_ease_frac = 0.0
+        tail_ease_frac = 1.0
+    input_frac, input_interp_frac = get_connector_fractions(
+        ease_type,
+        head.target_time,
+        head_ease_frac,
+        tail.target_time,
+        tail_ease_frac,
+        t,
+    )
+    # Account for input offset by querying camera and stage geometry at the input timestamp.
+    context = InputGeometryContext.at(t)
+    head_geometry = input_geometry(head, context)
+    tail_geometry = input_geometry(tail, context)
+    geometry = +InputGeometry
+    geometry.lane = lerp(head_geometry.lane, tail_geometry.lane, input_interp_frac)
+    geometry.mask @= interpolate_visual_masks(head_geometry.mask, tail_geometry.mask, input_interp_frac)
+    geometry.y_offset = lerp(head_geometry.y_offset, tail_geometry.y_offset, input_frac)
+    if head.beat == tail.beat:
+        preparation = alloc(ElevationTransformPreparation)
+        prepare_connector_elevation(preparation, head, tail, context.layout, t)
+        geometry.transform @= preparation.at(input_interp_frac, input_frac)
+    else:
+        geometry.transform @= blend_stage_transform(head_geometry.transform, tail_geometry.transform, input_interp_frac)
+    return geometry.hitbox(context.layout, lerp(head.size, tail.size, input_interp_frac), leniency).bounds
 
 
 def _connector_alpha_position(note: Any) -> float:
@@ -836,11 +870,7 @@ def draw_note_connector(connector: Connector | WatchConnector, visual_state: Con
 
     def elevation_transform(interp_frac: float, elevation_frac: float) -> StageTransform:
         if not elevation_preparation.ready:
-            camera = current_layout_transform()
-            elevation_preparation.projection.prepare(camera)
-            head.prepare_elevation_transform(camera, elevation_preparation.projection, elevation_preparation.head)
-            tail.prepare_elevation_transform(camera, elevation_preparation.projection, elevation_preparation.tail)
-            elevation_preparation.ready = True
+            prepare_connector_elevation(elevation_preparation, head, tail, current_layout_transform())
         return elevation_preparation.at(interp_frac, elevation_frac)
 
     draw_connector(
