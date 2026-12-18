@@ -27,7 +27,6 @@ from sekai.lib.layout import (
 from sekai.lib.stage import (
     InputGeometry,
     InputGeometryContext,
-    get_stage_input_props,
     interpolate_visual_masks,
     stage_transform_params,
 )
@@ -37,26 +36,29 @@ if TYPE_CHECKING:
     from sekai.watch.note import WatchBaseNote
 
 
-def _basic_transform_params(note: BaseNote | WatchBaseNote, t: float | None = None) -> StageTransformParams:
+def _basic_transform_params(
+    note: BaseNote | WatchBaseNote, context: InputGeometryContext | None = None
+) -> StageTransformParams:
     result = +StageTransformParams
     if note.stage_ref.index > 0:
-        stage = note.stage_ref.get()
-        props = stage.props if t is None else get_stage_input_props(stage, t)
-        result @= stage_transform_params(props, note.elevation)
+        if context is None:
+            result @= stage_transform_params(note.stage_ref.get().props, note.elevation)
+        else:
+            result @= context.prepared_params(note.stage_ref.index, note.elevation)
     else:
         result.elevation = note.elevation
     return result
 
 
 def _same_beat_attachment_transform(
-    note: BaseNote | WatchBaseNote, camera: LayoutTransform, t: float | None = None
+    note: BaseNote | WatchBaseNote, context: InputGeometryContext | None = None
 ) -> StageTransform:
     head = note.attach_head_ref.get()
     tail = note.attach_tail_ref.get()
     return blend_stage_transform_over_elevation(
-        camera,
-        _basic_transform_params(head, t),
-        _basic_transform_params(tail, t),
+        context.layout if context is not None else current_layout_transform(),
+        _basic_transform_params(head, context),
+        _basic_transform_params(tail, context),
         note.attach_eased_frac,
         note.head_ease_frac,
     )
@@ -79,7 +81,7 @@ def visual_stage_transform(note: BaseNote | WatchBaseNote) -> StageTransform:
         head = note.attach_head_ref.get()
         tail = note.attach_tail_ref.get()
         if head.beat == tail.beat:
-            result @= _same_beat_attachment_transform(note, current_layout_transform())
+            result @= _same_beat_attachment_transform(note)
         else:
             result @= blend_stage_transform(
                 _basic_visual_stage_transform(head),
@@ -144,7 +146,7 @@ def input_geometry(note: BaseNote | WatchBaseNote, context: InputGeometryContext
             note.head_ease_frac,
         )
         if head.beat == tail.beat:
-            result.transform @= _same_beat_attachment_transform(note, context.layout, context.time)
+            result.transform @= _same_beat_attachment_transform(note, context)
         else:
             result.transform @= blend_stage_transform(
                 head_geometry.transform,
@@ -161,14 +163,14 @@ def _prepare_note_elevation(
     camera: LayoutTransform,
     shared: ElevationProjectionPreparation,
     result: NoteElevationPreparation,
-    t: float | None,
+    context: InputGeometryContext | None,
 ):
     result.attached = note.is_attached
     if note.is_attached:
         head = note.attach_head_ref.get()
         tail = note.attach_tail_ref.get()
-        head_params = _basic_transform_params(head, t)
-        tail_params = _basic_transform_params(tail, t)
+        head_params = _basic_transform_params(head, context)
+        tail_params = _basic_transform_params(tail, context)
         result.head.prepare(camera, head_params, shared)
         result.tail.prepare(camera, tail_params, shared)
         result.time_parent = head.beat != tail.beat
@@ -178,7 +180,7 @@ def _prepare_note_elevation(
         elevation_frac = note.attach_eased_frac if result.time_parent else note.head_ease_frac
         result.effective_elevation = lerp(head_params.elevation, tail_params.elevation, elevation_frac)
     else:
-        params = _basic_transform_params(note, t)
+        params = _basic_transform_params(note, context)
         result.head.prepare(camera, params, shared)
         result.effective_elevation = params.elevation
 
@@ -187,10 +189,11 @@ def prepare_connector_elevation(
     result: ElevationTransformPreparation,
     head: BaseNote | WatchBaseNote,
     tail: BaseNote | WatchBaseNote,
-    camera: LayoutTransform,
-    t: float | None = None,
+    context: InputGeometryContext | None = None,
 ):
+    """Prepare visual coordinates, or reuse both endpoints sampled by input_geometry in context."""
+    camera = context.layout if context is not None else current_layout_transform()
     result.projection.prepare(camera)
-    _prepare_note_elevation(head, camera, result.projection, result.head, t)
-    _prepare_note_elevation(tail, camera, result.projection, result.tail, t)
+    _prepare_note_elevation(head, camera, result.projection, result.head, context)
+    _prepare_note_elevation(tail, camera, result.projection, result.tail, context)
     result.ready = True

@@ -43,7 +43,6 @@ from sekai.lib.layout import (
     approach,
     blend_stage_transform,
     clip_progress_to_screen,
-    current_layout_transform,
     get_alpha,
     identity_stage_transform,
     iter_slot_lanes,
@@ -182,7 +181,7 @@ def compute_slide_input_bounds(
     geometry.y_offset = lerp(head_geometry.y_offset, tail_geometry.y_offset, input_frac)
     if head.beat == tail.beat:
         preparation = alloc(ElevationTransformPreparation)
-        prepare_connector_elevation(preparation, head, tail, context.layout, t)
+        prepare_connector_elevation(preparation, head, tail, context)
         geometry.transform @= preparation.at(input_interp_frac, input_frac)
     else:
         geometry.transform @= blend_stage_transform(head_geometry.transform, tail_geometry.transform, input_interp_frac)
@@ -896,7 +895,7 @@ def draw_note_connector(connector: Connector | WatchConnector, visual_state: Con
 
     def prepare_elevation() -> ElevationTransformPreparation:
         if connector.ease_over_elevation and not elevation_preparation.ready:
-            prepare_connector_elevation(elevation_preparation, head, tail, current_layout_transform())
+            prepare_connector_elevation(elevation_preparation, head, tail)
         return elevation_preparation
 
     info = connector.render_info

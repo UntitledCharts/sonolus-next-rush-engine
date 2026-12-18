@@ -387,6 +387,7 @@ class StageInputGeometry(Record):
     stage_index: int
     elevation: float
     geometry: InputGeometry
+    params: StageTransformParams
 
 
 class InputGeometryContext(Record):
@@ -404,12 +405,25 @@ class InputGeometryContext(Record):
         result.stages.clear()
         return result
 
+    def _find_stage(self, index: int, elevation: float) -> int:
+        for i in range(len(self.stages)):
+            cached = self.stages[i]
+            if cached.stage_index == index and cached.elevation == elevation:
+                return i
+        return -1
+
+    def prepared_params(self, stage_index: int, elevation: float) -> StageTransformParams:
+        """Reuse the raw parameters of a stage sampled by stage_geometry before blending elevations."""
+        index = self._find_stage(stage_index, elevation)
+        assert index >= 0, "Sample endpoint geometry before reprojecting it"
+        return self.stages[index].params
+
     def stage_geometry(self, stage: DynamicStageLike, elevation: float) -> InputGeometry:
         result = +InputGeometry
-        for cached in self.stages:
-            if cached.stage_index == stage.index and cached.elevation == elevation:
-                result @= cached.geometry
-                return result
+        index = self._find_stage(stage.index, elevation)
+        if index >= 0:
+            result @= self.stages[index].geometry
+            return result
 
         props = get_stage_input_props(stage, self.time)
         result.lane = props.pivot_lane
@@ -417,7 +431,9 @@ class InputGeometryContext(Record):
         result.y_offset = props.y_offset
         params = stage_transform_params(props, elevation)
         result.transform @= compute_stage_transform_at_elevation(self.layout, params, params.elevation)
-        self.stages.append(StageInputGeometry(stage_index=stage.index, elevation=elevation, geometry=result))
+        self.stages.append(
+            StageInputGeometry(stage_index=stage.index, elevation=elevation, geometry=result, params=params)
+        )
         return result
 
 
