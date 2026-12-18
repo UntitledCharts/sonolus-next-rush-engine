@@ -42,10 +42,10 @@ from sekai.lib.layout import (
     StageTransform,
     approach,
     blend_stage_transform,
+    clip_progress_to_screen,
     current_layout_transform,
     get_alpha,
     identity_stage_transform,
-    inverse_approach_tilt,
     iter_slot_lanes,
     layout_circular_effect,
     layout_linear_effect,
@@ -810,6 +810,11 @@ def draw_note_connector(connector: Connector | WatchConnector, visual_state: Con
     tail_mask = tail.visual_mask
     # Only a shared stage can discard the pivot without affecting rotation blends.
     if shared_stage_transform and not tail.has_stage_transform():
+        if segment_head.segment_presentation == SegmentPresentation.DEFAULT and (
+            max(head_visual_progress, tail_visual_progress) <= DynamicLayout.connector_start
+            or min(head_visual_progress, tail_visual_progress) >= DynamicLayout.connector_cutoff
+        ):
+            return
         tail_transform @= identity_stage_transform()
     else:
         tail_transform @= tail.visual_stage_transform()
@@ -1678,33 +1683,14 @@ def clip_connector_progress_to_screen(
     can_clip = DynamicLayout.rotate == 0 and (
         head_transform == tail_transform if transforms_equal is None else transforms_equal
     )
-    y_offset = DynamicLayout.t
-    y_scale = DynamicLayout.h_scale
-    if head_transform is not None:
-        if head_transform.sr != 0 or head_transform.projection.elevation != 0:
-            can_clip = False
-        y_offset += head_transform.ty
-    if can_clip and abs(y_scale) >= 1e-8:
-        start_travel = approach(start)
-        end_travel = approach(end)
-        # Leave a small margin for the numerical inverse at low stage tilt.
-        screen_start = (screen().b - 1e-4 - y_offset) / y_scale
-        screen_end = (screen().t + 1e-4 - y_offset) / y_scale
-        travel_min = min(screen_start, screen_end)
-        travel_max = max(screen_start, screen_end)
-        if max(start_travel, end_travel) <= travel_min or min(start_travel, end_travel) >= travel_max:
-            end = start
+    if head_transform is not None and (head_transform.sr != 0 or head_transform.projection.elevation != 0):
+        can_clip = False
+    if can_clip:
+        if head_transform is None or head_transform.ty == 0:
+            start = clamp(start, DynamicLayout.connector_start, DynamicLayout.connector_cutoff)
+            end = clamp(end, DynamicLayout.connector_start, DynamicLayout.connector_cutoff)
         else:
-            # Only invert travel values within the connector's span. Values outside
-            # the approach curve's domain, such as above the vanishing point, have no inverse.
-            clipped_start = clamp(start_travel, travel_min, travel_max)
-            clipped_end = clamp(end_travel, travel_min, travel_max)
-            progress_min = min(start, end)
-            progress_max = max(start, end)
-            if clipped_start != start_travel:
-                start = clamp(inverse_approach_tilt(clipped_start), progress_min, progress_max)
-            if clipped_end != end_travel:
-                end = clamp(inverse_approach_tilt(clipped_end), progress_min, progress_max)
+            start, end = clip_progress_to_screen(start, end, DynamicLayout.t + head_transform.ty)
     return start, end
 
 

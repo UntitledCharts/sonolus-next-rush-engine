@@ -112,6 +112,8 @@ class DynamicLayout:
     scaled_note_h: float
     progress_start: float
     progress_cutoff: float
+    connector_start: float
+    connector_cutoff: float
     width_offset: float
     lane_t: float
     safe_lane_t: float
@@ -1005,6 +1007,38 @@ def refresh_layout():
     else:
         DynamicLayout.progress_start = inverse_approach_tilt(Layout.cover_depth - vanish_ext)
     DynamicLayout.progress_cutoff = inverse_approach_tilt(Layout.cutoff_depth)
+    # An untranslated, unrotated stage has one common visible interval per frame.
+    start, end = DynamicLayout.progress_start, DynamicLayout.progress_cutoff
+    if DynamicLayout.rotate == 0:
+        start, end = clip_progress_to_screen(start, end, DynamicLayout.t)
+    DynamicLayout.connector_start, DynamicLayout.connector_cutoff = start, end
+
+
+def clip_progress_to_screen(start: float, end: float, y_offset: float) -> tuple[float, float]:
+    """Clip along the approach curve when only progress affects screen y."""
+    y_scale = DynamicLayout.h_scale
+    if abs(y_scale) >= 1e-8:
+        start_travel = approach(start)
+        end_travel = approach(end)
+        # Leave a small margin for the numerical inverse at low stage tilt.
+        screen_start = (screen().b - 1e-4 - y_offset) / y_scale
+        screen_end = (screen().t + 1e-4 - y_offset) / y_scale
+        travel_min = min(screen_start, screen_end)
+        travel_max = max(screen_start, screen_end)
+        if max(start_travel, end_travel) <= travel_min or min(start_travel, end_travel) >= travel_max:
+            end = start
+        else:
+            # Only invert travel values within the connector's span. Values outside
+            # the approach curve's domain, such as above the vanishing point, have no inverse.
+            clipped_start = clamp(start_travel, travel_min, travel_max)
+            clipped_end = clamp(end_travel, travel_min, travel_max)
+            progress_min = min(start, end)
+            progress_max = max(start, end)
+            if clipped_start != start_travel:
+                start = clamp(inverse_approach_tilt(clipped_start), progress_min, progress_max)
+            if clipped_end != end_travel:
+                end = clamp(inverse_approach_tilt(clipped_end), progress_min, progress_max)
+    return start, end
 
 
 def camera_zoom_target_at(lane: float, size: float, target_lane: float, target_y: float, tilt: float) -> Vec2:
