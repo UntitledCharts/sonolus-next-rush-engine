@@ -43,6 +43,7 @@ from sekai.lib.layout import (
     approach,
     blend_stage_transform,
     clip_progress_to_screen,
+    current_stage_tilt,
     get_alpha,
     identity_stage_transform,
     iter_slot_lanes,
@@ -2199,26 +2200,34 @@ def draw_straight_connector(
     start_alpha: float,
     end_alpha: float,
     opacity: float,
-    minimum_detail: float,
+    count: int,
+    *,
+    start_tip: bool = False,
+    end_tip: bool = False,
 ):
-    """Subdivide straight projected edges only as much as the alpha gradient requires."""
+    """Draw a gradient by subdividing two straight screen-space edges."""
     if layout.bl == layout.tl and layout.br == layout.tr:
         return
-    # Match the adaptive sampler's bisections and its limit.
-    count = 1
-    while count < minimum_detail and count < 128:
-        count *= 2
+    # Keep the zero-width fallback on the tip alone. Interpolate from its center.
+    bl, br, tl, tr = +layout.bl, +layout.br, +layout.tl, +layout.tr
+    if start_tip:
+        bl @= (bl + br) / 2
+        br @= bl
+    if end_tip:
+        tl @= (tl + tr) / 2
+        tr @= tl
+    step = 1 / count
     left = +layout.bl
     right = +layout.br
     alpha = start_alpha
     for i in range(1, count + 1):
-        frac = i / count
+        frac = i * step
         # Share the interior edges exactly and end on the projected tail.
         next_left = +layout.tl
         next_right = +layout.tr
         if i < count:
-            next_left @= lerp(layout.bl, layout.tl, frac)
-            next_right @= lerp(layout.br, layout.tr, frac)
+            next_left @= lerp(bl, tl, frac)
+            next_right @= lerp(br, tr, frac)
         next_alpha = lerp(start_alpha, end_alpha, frac)
         a = clamp((alpha + next_alpha) / 2 * opacity, 0, 1)
         if a > 0:
@@ -2393,6 +2402,10 @@ def draw_connector_default(
             segment_z_active = +z_active
             segment_z_normal.z2 += head_transform.projection.elevation
             segment_z_active.z2 += head_transform.projection.elevation
+            # Match the adaptive sampler's bisections and its limit.
+            count = 1
+            while count < minimum_detail and count < 128:
+                count *= 2
             draw_straight_connector(
                 layout,
                 visual_state,
@@ -2403,7 +2416,7 @@ def draw_connector_default(
                 start_alpha,
                 end_alpha,
                 alpha_option * get_alpha(head_target_time),
-                minimum_detail,
+                count,
             )
             return
     # Prepare once per span instead of inlining setup at every adaptive sample.
@@ -2462,8 +2475,14 @@ def draw_connector_default(
             tail_eased,
             quality,
         )
+    # On a flat stage the approach is linear and the lane width stays constant.
+    straight_on_flat = current_stage_tilt() == 0 and (
+        (ease_type == EaseType.LINEAR and full_ease) or (head_lane == tail_lane and head_size == tail_size)
+    )
     if len(circular_fracs) > 0:
         geometry_detail = len(circular_fracs) / quality
+    elif not heterogeneous_endpoints and straight_on_flat:
+        geometry_detail = 0.0
     elif not heterogeneous_endpoints:
         geometry_detail = connector_curve_detail(
             ease_type,
@@ -2479,7 +2498,7 @@ def draw_connector_default(
 
     if (
         geometry_detail * quality <= 1
-        and head_alpha == tail_alpha
+        and alpha_range == 0
         and (not has_transform or constant_transform)
         and not mask_enabled
     ):
@@ -2552,13 +2571,39 @@ def draw_connector_default(
             fixed_z_active.z2 += render_cache.transform.elevation
         else:
             render_cache.prepare_transform(head_transform, tail_transform, constant_transform)
+    segment_count = connector_segment_count(geometry_detail, alpha_range, quality, path_length)
+    if len(circular_fracs) > 0:
+        segment_count = len(circular_fracs)
     if fixed_stage:
         # Advance both edges once per sample, even across gaps in the alpha gradient.
         render_cache.project_fixed_edge(start_lane, start_size, start_travel, has_transform)
 
-    segment_count = connector_segment_count(geometry_detail, alpha_range, quality, path_length)
-    if len(circular_fracs) > 0:
-        segment_count = len(circular_fracs)
+        if (
+            segment_count > 1
+            and straight_on_flat
+            and len(circular_fracs) == 0
+            and start_frac == 0
+            and end_frac == 1
+            and start_travel >= end_travel
+            and min(head_size, tail_size) >= 0
+        ):
+            left, right = +render_cache.left, +render_cache.right
+            render_cache.project_fixed_edge(end_lane, end_size, end_travel, has_transform)
+            draw_straight_connector(
+                Quad(bl=left, br=right, tl=render_cache.left, tr=render_cache.right),
+                visual_state,
+                normal_sprite,
+                active_sprite,
+                fixed_z_normal,
+                fixed_z_active,
+                start_alpha,
+                end_alpha,
+                alpha_option * get_alpha(head_target_time),
+                segment_count,
+                start_tip=start_size == 0,
+                end_tip=end_size == 0,
+            )
+            return
     # Use fewer segments where the curve bends less.
     piece_counts = VarArray[int, Dim[CONNECTOR_CURVE_PIECES]].new()
     geometry_count = ceil(geometry_detail * quality)
