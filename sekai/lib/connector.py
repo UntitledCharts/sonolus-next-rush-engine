@@ -88,7 +88,6 @@ CONNECTOR_SLOT_SPAWN_PERIOD = 0.2
 CONNECTOR_THROUGH_JUDGE_LINE_DESPAWN_DELAY = 5.0
 CONNECTOR_LENIENCY = 1
 CONNECTOR_ZERO_SIZE_FALLBACK = 1e-3
-# Allow twice the strip width for sprite overhang. Project skins do not extend past the two ends.
 CONNECTOR_SCREEN_MARGIN = 0.01
 CONNECTOR_ALPHA_ERROR = 1 / 192
 CONNECTOR_ALPHA_SEGMENT_LENGTH = 2 * (32 / 1080)
@@ -718,8 +717,6 @@ def get_connector_quality_option(kind: ConnectorKind, *, base_kind: BaseConnecto
 
 
 class ConnectorRenderInfo(Record):
-    """Immutable skin, opacity, quality and depth settings for one connector."""
-
     base_kind: BaseConnectorKind
     normal_sprite: Sprite
     active_sprite: Sprite
@@ -813,7 +810,6 @@ def _unprojected_elevation(note: BaseNote | WatchBaseNote) -> float:
 
 
 def draw_note_connector(connector: Connector | WatchConnector, visual_state: ConnectorVisualState):
-    """Prepare the visible span before projecting either note onto its stage."""
     head = connector.head
     tail = connector.tail
     segment_head = connector.segment_head
@@ -1224,6 +1220,12 @@ class ConnectorRenderCache(Record):
             self.left @= Vec2(left_x, y)
             self.right @= Vec2(right_x, y)
 
+    def set_segment_quad(self, quad: Quad, start_left: Vec2, start_right: Vec2, start_travel: float, end_travel: float):
+        if start_travel >= end_travel:
+            quad @= Quad(bl=start_left, br=start_right, tl=self.left, tr=self.right)
+        else:
+            quad @= Quad(bl=self.left, br=self.right, tl=start_left, tr=start_right)
+
     def project_fixed_edge(self, lane: float, size: float, travel: float, has_transform: bool):
         self.project_edge(lane, size if size > 0 else CONNECTOR_ZERO_SIZE_FALLBACK, travel)
         if has_transform:
@@ -1393,14 +1395,10 @@ def draw_connector_default_segment(
             end_elevation_frac,
         )
         if has_transform:
-            # Keep the segment below both endpoint notes without accumulating depth offsets.
             elevation = min(start_elevation, render_cache.elevation)
             segment_z_normal.z2 += elevation
             segment_z_active.z2 += elevation
-        if start_travel >= end_travel:
-            layout @= Quad(bl=start_left, br=start_right, tl=render_cache.left, tr=render_cache.right)
-        else:
-            layout @= Quad(bl=render_cache.left, br=render_cache.right, tl=start_left, tr=start_right)
+        render_cache.set_segment_quad(layout, start_left, start_right, start_travel, end_travel)
 
     draw_connector_quad(layout, visual_state, normal_sprite, active_sprite, segment_z_normal, segment_z_active, base_a)
 
@@ -1539,11 +1537,11 @@ def connector_band_off_screen(
 ) -> bool:
     """Bound a monotone connector in a lane band on a rigid stage."""
     # For a fixed lane, position is affine in travel even under perspective.
-    # Its midpoint line sweeps the band, with extra room for sprite overhang.
     lane = (start_lane + end_lane) / 2
     first = transform.apply(transformed_vec_at(lane, start_travel))
     last = transform.apply(transformed_vec_at(lane, end_travel))
     width = max(abs(tilt_width_factor(start_travel)), abs(tilt_width_factor(end_travel)))
+    # Double the half-width to allow for sprites that extend past the sides.
     radius = abs(start_lane - end_lane) / 2 + 2 * max(start_size, end_size, CONNECTOR_ZERO_SIZE_FALLBACK)
     padding = radius * abs(DynamicLayout.w_scale) * width
     dx, dy = padding, padding
@@ -1587,13 +1585,9 @@ def clip_connector_progress_to_screen(
     start: float,
     end: float,
     head_transform: StageTransform | None,
-    tail_transform: StageTransform | None,
-    transforms_equal: bool | None = None,
 ) -> tuple[float, float]:
     """Trim the vertical span when screen y depends only on connector progress."""
-    can_clip = DynamicLayout.rotate == 0 and (
-        head_transform == tail_transform if transforms_equal is None else transforms_equal
-    )
+    can_clip = DynamicLayout.rotate == 0
     if head_transform is not None and (head_transform.sr != 0 or head_transform.projection.elevation != 0):
         can_clip = False
     if can_clip:
@@ -1932,7 +1926,7 @@ def elevation_connector_fracs(
     start_frac: float,
     end_frac: float,
     elevation_transform: ElevationTransformPreparation,
-    fixed_stage: bool,
+    use_fixed_transform: bool,
     fixed_transform: StageScreenTransform,
     quality: float,
     constant_interp_frac: float,
@@ -1974,9 +1968,8 @@ def elevation_connector_fracs(
             travel = approach(lerp(start_visual_progress, end_visual_progress, frac))
             width = tilt_width_factor(travel) * DynamicLayout.w_scale
             y = travel * DynamicLayout.h_scale + DynamicLayout.t
-        # With a shared stage and elevation only travel and lane geometry can change.
         transform = alloc(StageScreenTransform)
-        if fixed_stage:
+        if use_fixed_transform:
             transform @= fixed_transform
             # Only differences in rotation affect subdivision.
             rotation = 0.0
@@ -2106,7 +2099,7 @@ def visible_gradient_range(layout: Quad, count: int) -> tuple[int, int]:
     """Return the first and last edge indices without changing the gradient's sample spacing."""
     first = 0
     last = count
-    # Only long gradients repay the extra horizontal clipping work.
+    # For short gradients clipping costs more than drawing the extra strips.
     if count > 8:
         start = (layout.bl.x + layout.br.x) / 2
         end = (layout.tl.x + layout.tr.x) / 2
@@ -2209,11 +2202,12 @@ def draw_connector_default(
     active_sprite = render_info.active_sprite
     start_visual_progress = clamp(head_visual_progress, DynamicLayout.progress_start, DynamicLayout.progress_cutoff)
     end_visual_progress = clamp(tail_visual_progress, DynamicLayout.progress_start, DynamicLayout.progress_cutoff)
+    # On same-beat spans, equal endpoint projections can hide a change in elevation.
     elevation_dynamic = ease_over_elevation and not shared_transform
     transforms_equal = not elevation_dynamic and (shared_transform or head_transform == tail_transform)
-    if not elevation_dynamic:
+    if transforms_equal:
         start_visual_progress, end_visual_progress = clip_connector_progress_to_screen(
-            start_visual_progress, end_visual_progress, head_transform, tail_transform, transforms_equal
+            start_visual_progress, end_visual_progress, head_transform
         )
     if start_visual_progress == end_visual_progress and (
         transforms_equal or head_visual_progress != tail_visual_progress
@@ -2286,8 +2280,9 @@ def draw_connector_default(
     )
     constant_transform = has_transform and transforms_equal
     heterogeneous_endpoints = (has_transform and not constant_transform) or (mask_enabled and not same_mask_stage)
+    use_fixed_transform = transforms_equal and not mask_enabled
     fixed_transform = +StageScreenTransform
-    if constant_transform and not mask_enabled:
+    if has_transform and use_fixed_transform:
         assert head_transform is not None
         fixed_transform @= head_transform.to_screen_transform()
         if (
@@ -2355,7 +2350,7 @@ def draw_connector_default(
                 count,
             )
             return
-    # Prepare once per span instead of inlining setup at every adaptive sample.
+    # Step eases can split a connector into two spans that share this preparation.
     elevation_transform = prepare_elevation() if prepare_elevation is not None else None
     if ease_over_elevation and quality > 0:
         assert elevation_transform is not None
@@ -2379,7 +2374,7 @@ def draw_connector_default(
             start_frac,
             end_frac,
             elevation_transform,
-            shared_transform and not mask_enabled,
+            use_fixed_transform,
             fixed_transform,
             quality,
             constant_interp_frac,
@@ -2501,19 +2496,18 @@ def draw_connector_default(
     last_interp_frac = start_interp_frac
     last_elevation_frac = lerp(elevation_start_frac, elevation_end_frac, start_frac)
     render_cache = +ConnectorRenderCache
-    fixed_stage = transforms_equal and not mask_enabled
     fixed_z_normal = +z_normal
     fixed_z_active = +z_active
     if has_transform:
         assert head_transform is not None
         assert tail_transform is not None
-        if fixed_stage:
+        if use_fixed_transform:
             render_cache.transform @= fixed_transform
             fixed_z_normal.z2 += render_cache.transform.elevation
             fixed_z_active.z2 += render_cache.transform.elevation
         else:
             render_cache.prepare_transform(head_transform, tail_transform, constant_transform)
-    if fixed_stage:
+    if use_fixed_transform:
         # Advance both edges once per sample, even across gaps in the alpha gradient.
         render_cache.project_fixed_edge(start_lane, start_size, start_travel, has_transform)
 
@@ -2617,16 +2611,13 @@ def draw_connector_default(
                 )
                 segment_visible = mask_status != ConnectorMaskStatus.OUTSIDE
                 segment_mask_enabled = mask_status == ConnectorMaskStatus.NEEDS_CLIPPING
-            if fixed_stage:
+            if use_fixed_transform:
                 left = +render_cache.left
                 right = +render_cache.right
                 render_cache.project_fixed_edge(next_lane, next_size, next_travel, has_transform)
                 if segment_visible and (last_size > 0 or next_size > 0):
                     quad = +Quad
-                    if last_travel >= next_travel:
-                        quad @= Quad(bl=left, br=right, tl=render_cache.left, tr=render_cache.right)
-                    else:
-                        quad @= Quad(bl=render_cache.left, br=render_cache.right, tl=left, tr=right)
+                    render_cache.set_segment_quad(quad, left, right, last_travel, next_travel)
                     draw_connector_quad(
                         quad, visual_state, normal_sprite, active_sprite, fixed_z_normal, fixed_z_active, base_a
                     )
