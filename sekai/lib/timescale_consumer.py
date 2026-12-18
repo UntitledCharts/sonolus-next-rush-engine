@@ -286,6 +286,7 @@ def _append_visibility_source(
         VisibilitySource(
             note.timescale_group.index,
             note.target_time,
+            note.target_position,
             group_preempt_time(note.timescale_group),
             offsets.start,
             offsets.end,

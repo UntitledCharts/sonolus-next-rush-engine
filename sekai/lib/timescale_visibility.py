@@ -19,7 +19,6 @@ from sekai.lib.timescale import (
     _visibility_node_bounds,
     _VisibilityBounds,
     distance_to_target,
-    locate_target,
     locate_time_from,
     timescale_change_archetype,
     timescale_group_archetype,
@@ -34,6 +33,7 @@ COARSE_SPAWN_STEP = 0.2
 class VisibilitySource(Record):
     group: int
     hit_time: float
+    target: TargetPosition
     preempt: float
     offset_min: float
     offset_max: float
@@ -222,7 +222,6 @@ def _can_use_visibility_indexes(
 
 def _prefix_range_end(
     sources: VarArray[VisibilitySource, Dim[4]],
-    targets: VarArray[TargetPosition, Dim[4]],
     low: float,
     high: float,
     anchor: float,
@@ -232,7 +231,8 @@ def _prefix_range_end(
     above = below = True
     end = latest
     for i in range(len(sources)):
-        source, target = sources[i], targets[i]
+        source = sources[i]
+        target = source.target
         floor = source.preempt * (1 - high - source.offset_max)
         ceiling = source.preempt * (1 - low - source.offset_min)
         lower = upper = slack = 0.0
@@ -264,14 +264,14 @@ def _prefix_range_end(
 def _tree_range_clear(
     bounds: _VisibilityBounds,
     sources: VarArray[VisibilitySource, Dim[4]],
-    targets: VarArray[TargetPosition, Dim[4]],
     low: float,
     high: float,
     anchor: float,
 ) -> bool:
     above = below = True
     for i in range(len(sources)):
-        source, target = sources[i], targets[i]
+        source = sources[i]
+        target = source.target
         lower = upper = slack = 0.0
         if not source.clamp_after_hit or anchor < source.hit_time:
             lower = target.coordinate.difference(bounds.maximum)
@@ -308,7 +308,6 @@ def _target_integration_slack(target: TargetPosition, start: float, end: float) 
 def _tree_range_end(
     root: int,
     sources: VarArray[VisibilitySource, Dim[4]],
-    targets: VarArray[TargetPosition, Dim[4]],
     low: float,
     high: float,
     anchor: float,
@@ -329,7 +328,7 @@ def _tree_range_end(
             escape = timescale_change_archetype().at(-ref).leaf_escape
         else:
             escape = timescale_change_archetype().at(ref).tree_escape
-        if bounds.end <= anchor or _tree_range_clear(bounds, sources, targets, low, high, anchor):
+        if bounds.end <= anchor or _tree_range_clear(bounds, sources, low, high, anchor):
             ref = escape
         elif ref < 0:
             return max(anchor, bounds.start)
@@ -349,7 +348,6 @@ def _offscreen_side(lower: float, upper: float, ceiling: float, floor: float) ->
 
 def _source_range_end(
     source: VisibilitySource,
-    target: TargetPosition,
     ref: int,
     low: float,
     high: float,
@@ -367,7 +365,9 @@ def _source_range_end(
         distance = (
             0.0
             if clamped
-            else max(-DISTANCE_LIMIT, min(DISTANCE_LIMIT, _timescale_distance(ref, anchor, target, source.hit_time)))
+            else max(
+                -DISTANCE_LIMIT, min(DISTANCE_LIMIT, _timescale_distance(ref, anchor, source.target, source.hit_time))
+            )
         )
         if not clamped:
             if ref > 0:
@@ -399,13 +399,13 @@ def _source_range_end(
         if bounds.end <= anchor:
             node_ref = escape
             continue
-        lower = target.coordinate.difference(bounds.maximum)
-        upper = target.coordinate.difference(bounds.minimum)
-        magnitude = max(abs(target.coordinate.whole), bounds.magnitude, abs(lower), abs(upper))
+        lower = source.target.coordinate.difference(bounds.maximum)
+        upper = source.target.coordinate.difference(bounds.minimum)
+        magnitude = max(abs(source.target.coordinate.whole), bounds.magnitude, abs(lower), abs(upper))
         found = 0
         if -inf < lower <= upper < inf and magnitude < inf:
             slack = 0.01 + source.preempt * 1e-4 + magnitude * 1e-6
-            slack += _target_integration_slack(target, bounds.start, bounds.end)
+            slack += _target_integration_slack(source.target, bounds.start, bounds.end)
             found = _offscreen_side(lower - slack, upper + slack, ceiling, floor)
         if found != 0 and side in (0, found):
             side = found
@@ -422,7 +422,6 @@ def _source_range_end(
 
 def _mixed_range_end(
     sources: VarArray[VisibilitySource, Dim[4]],
-    targets: VarArray[TargetPosition, Dim[4]],
     refs: VarArray[int, Dim[4]],
     low: float,
     high: float,
@@ -433,7 +432,7 @@ def _mixed_range_end(
     for i in range(len(sources)):
         # Require all sources to stay above the visible range or all to stay below it.
         # Sources on opposite sides can have visible geometry between them.
-        result = _source_range_end(sources[i], targets[i], refs[i], low, high, anchor, end, side)
+        result = _source_range_end(sources[i], refs[i], low, high, anchor, end, side)
         if result.side == 0 or result.end <= anchor:
             return anchor
         side, end = result.side, result.end
@@ -466,12 +465,9 @@ def first_visible(
                 common_group = 0
         if common_group > 0:
             tree_root = timescale_group_archetype().at(common_group).tree_root
-    targets = VarArray[TargetPosition, Dim[4]].new()
     refs = VarArray[int, Dim[4]].new()
     for source in sources:
-        target = locate_target(source.group, source.hit_time)
-        targets.append(target)
-        refs.append(0 if indexed else target.event_ref)
+        refs.append(0 if indexed else source.target.event_ref)
     anchor = earliest
     while anchor <= latest:
         if indexed:
@@ -481,11 +477,11 @@ def first_visible(
                 else:
                     refs[i] = locate_time_from(sources[i].group, anchor, refs[i], True)
             if common_group > 0 and refs[0] == 0:
-                end = _prefix_range_end(sources, targets, low, high, anchor, latest)
+                end = _prefix_range_end(sources, low, high, anchor, latest)
             elif tree_root != 0:
-                end = _tree_range_end(tree_root, sources, targets, low, high, anchor, latest)
+                end = _tree_range_end(tree_root, sources, low, high, anchor, latest)
             else:
-                end = _mixed_range_end(sources, targets, refs, low, high, anchor, latest)
+                end = _mixed_range_end(sources, refs, low, high, anchor, latest)
             if end > anchor:
                 anchor = end
                 continue
@@ -496,7 +492,7 @@ def first_visible(
             ref = refs[i] if indexed else locate_time_from(source.group, anchor, refs[i])
             refs[i] = ref
             clamped = source.clamp_after_hit and anchor >= source.hit_time
-            distance = 0.0 if clamped else distance_to_target(source.group, ref, anchor, targets[i], source.hit_time)
+            distance = 0.0 if clamped else distance_to_target(source.group, ref, anchor, source.target, source.hit_time)
             pieces.append(_prepare_distance_bounds(source, ref, anchor, distance, low, high))
             if anchor < source.hit_time:
                 piece_end = min(piece_end, source.hit_time)

@@ -346,7 +346,13 @@ def get_visual_spawn_time(
     sources = VarArray[VisibilitySource, Dim[4]].new()
     sources.append(
         VisibilitySource(
-            group_index(timescale_group), target_time, preempt_time(force_speed), offset_min, offset_max, False
+            group_index(timescale_group),
+            target_time,
+            locate_target(timescale_group, target_time),
+            preempt_time(force_speed),
+            offset_min,
+            offset_max,
+            False,
         )
     )
     return get_sources_visual_spawn_time(sources, target_time)
