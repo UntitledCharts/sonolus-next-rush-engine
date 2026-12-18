@@ -4,7 +4,7 @@ from collections.abc import Callable
 from enum import IntEnum
 from math import atan2, ceil, cos, floor, inf, log, pi, sin, sqrt
 from struct import pack, unpack
-from typing import TYPE_CHECKING, Any, Literal, Self, assert_never, cast, overload
+from typing import TYPE_CHECKING, Any, Literal, assert_never, cast, overload
 
 from sonolus.script.archetype import EntityRef
 from sonolus.script.array import Array, Dim
@@ -52,6 +52,7 @@ from sekai.lib.layout import (
     layout_linear_effect,
     layout_slide_connector_segment,
     layout_slot_glow_effect,
+    rotate_with_camera,
     segment_outside_progress_range,
     st_slide_connector_segment,
     stage_projection_blend_frac,
@@ -1145,22 +1146,10 @@ class ConnectorRenderCache(Record):
     rigid_transform: bool
     interp_frac: float
     transform: StageScreenTransform
-    camera_rotated: bool
-    camera_cos: float
-    camera_sin: float
     edge_valid: bool
     left: Vec2
     right: Vec2
     elevation: float
-
-    @classmethod
-    def new(cls) -> Self:
-        result = +cls
-        result.camera_rotated = DynamicLayout.rotate != 0
-        if result.camera_rotated:
-            result.camera_cos = cos(-DynamicLayout.rotate)
-            result.camera_sin = sin(-DynamicLayout.rotate)
-        return result
 
     def prepare_transform(self, head: StageTransform, tail: StageTransform, constant_transform: bool):
         self.constant_transform = constant_transform
@@ -1216,15 +1205,9 @@ class ConnectorRenderCache(Record):
         left_x = (lane - size) * width * DynamicLayout.w_scale + DynamicLayout.x_translate
         right_x = (lane + size) * width * DynamicLayout.w_scale + DynamicLayout.x_translate
         y = travel * DynamicLayout.h_scale + DynamicLayout.t
-        if self.camera_rotated:
-            self.left @= Vec2(
-                left_x * self.camera_cos - y * self.camera_sin,
-                left_x * self.camera_sin + y * self.camera_cos,
-            )
-            self.right @= Vec2(
-                right_x * self.camera_cos - y * self.camera_sin,
-                right_x * self.camera_sin + y * self.camera_cos,
-            )
+        if DynamicLayout.rotate != 0:
+            self.left @= rotate_with_camera(Vec2(left_x, y))
+            self.right @= rotate_with_camera(Vec2(right_x, y))
         else:
             self.left @= Vec2(left_x, y)
             self.right @= Vec2(right_x, y)
@@ -1313,16 +1296,12 @@ def fixed_connector_span_length(
     if has_transform and transform is not None:
         p = transform.projection
         if p.a00 != 1 or p.a01 != 0 or p.a10 != 0 or p.a11 != 1:
-            camera_cos = cos(-DynamicLayout.rotate)
-            camera_sin = sin(-DynamicLayout.rotate)
-            left_x = left_change * camera_cos - y_change * camera_sin
-            left_y = left_change * camera_sin + y_change * camera_cos
-            right_x = right_change * camera_cos - y_change * camera_sin
-            right_y = right_change * camera_sin + y_change * camera_cos
+            left = rotate_with_camera(Vec2(left_change, y_change))
+            right = rotate_with_camera(Vec2(right_change, y_change))
             return sqrt(
                 max(
-                    (p.a00 * left_x + p.a01 * left_y) ** 2 + (p.a10 * left_x + p.a11 * left_y) ** 2,
-                    (p.a00 * right_x + p.a01 * right_y) ** 2 + (p.a10 * right_x + p.a11 * right_y) ** 2,
+                    (p.a00 * left.x + p.a01 * left.y) ** 2 + (p.a10 * left.x + p.a11 * left.y) ** 2,
+                    (p.a00 * right.x + p.a01 * right.y) ** 2 + (p.a10 * right.x + p.a11 * right.y) ** 2,
                 )
             )
     # Fixed rotations and translations do not change the edge lengths.
@@ -1993,12 +1972,8 @@ def elevation_connector_fracs(
             stage = elevation_transform.at(interp_frac, lerp(elevation_start_frac, elevation_end_frac, global_frac))
             transform @= stage.to_screen_transform()
             rotation = stage.sr
-        raw_left = transform.apply(
-            Vec2((lane - size) * width + DynamicLayout.x_translate, y).rotate(-DynamicLayout.rotate)
-        )
-        raw_right = transform.apply(
-            Vec2((lane + size) * width + DynamicLayout.x_translate, y).rotate(-DynamicLayout.rotate)
-        )
+        raw_left = transform.apply(rotate_with_camera(Vec2((lane - size) * width + DynamicLayout.x_translate, y)))
+        raw_right = transform.apply(rotate_with_camera(Vec2((lane + size) * width + DynamicLayout.x_translate, y)))
         left = alloc(Vec2)
         right = alloc(Vec2)
         if head_mask is not None and tail_mask is not None and mask_enabled:
@@ -2006,12 +1981,8 @@ def elevation_connector_fracs(
             mask_right = lerp(head_mask.right, tail_mask.right, interp_frac)
             left_lane = clamp(lane - size, mask_left, mask_right)
             right_lane = clamp(lane + size, mask_left, mask_right)
-            left @= transform.apply(
-                Vec2(left_lane * width + DynamicLayout.x_translate, y).rotate(-DynamicLayout.rotate)
-            )
-            right @= transform.apply(
-                Vec2(right_lane * width + DynamicLayout.x_translate, y).rotate(-DynamicLayout.rotate)
-            )
+            left @= transform.apply(rotate_with_camera(Vec2(left_lane * width + DynamicLayout.x_translate, y)))
+            right @= transform.apply(rotate_with_camera(Vec2(right_lane * width + DynamicLayout.x_translate, y)))
         else:
             left @= raw_left
             right @= raw_right
@@ -2517,7 +2488,7 @@ def draw_connector_default(
     last_target_time = lerp(head_target_time, tail_target_time, start_frac)
     last_interp_frac = start_interp_frac
     last_elevation_frac = lerp(elevation_start_frac, elevation_end_frac, start_frac)
-    render_cache = ConnectorRenderCache.new()
+    render_cache = +ConnectorRenderCache
     fixed_stage = transforms_equal and not mask_enabled
     fixed_z_normal = +z_normal
     fixed_z_active = +z_active

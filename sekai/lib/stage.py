@@ -49,6 +49,7 @@ from sekai.lib.layout import (
     layout_stage_cover_and_line,
     layout_stage_lane_by_edges,
     perspective_rect,
+    rotate_with_camera,
     stage_aspect_ratio_locked,
     stage_cover_amount,
     test_aspect_active,
@@ -1316,7 +1317,7 @@ def draw_dynamic_stage(
     divider_depth_b = tilt_depth(1 + nh - nh / f + 0.001, travel)
     divider_depth_t = tilt_depth(1 - nh + nh / f - 0.001, travel)
 
-    divider_offset = Vec2(judgment_divider_size, 0).rotate(-DynamicLayout.rotate)
+    divider_offset = rotate_with_camera(Vec2(judgment_divider_size, 0))
 
     def layout_judgment_divider(lane: float):
         b = transformed_vec_at(lane, divider_depth_b)

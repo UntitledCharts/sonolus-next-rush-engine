@@ -104,6 +104,9 @@ class DynamicLayout:
     h_scale: float
     x_translate: float
     rotate: float
+    # Current-frame projection rotates by the negative of the camera angle.
+    camera_cos: float
+    camera_sin: float
     stage_tilt: float
     slice_start: float
     slice_spawn: float
@@ -1009,6 +1012,8 @@ def refresh_layout():
         DynamicLayout.x_translate = DynamicLayout.x_translate * TEST_ASPECT_SCALE
         set_background(background().scale(Vec2(TEST_ASPECT_SCALE, TEST_ASPECT_SCALE)))
 
+    DynamicLayout.camera_cos = cos(-DynamicLayout.rotate)
+    DynamicLayout.camera_sin = sin(-DynamicLayout.rotate)
     DynamicLayout.scaled_note_h = DynamicLayout.note_h * DynamicLayout.h_scale
 
     if stage_cover_amount():
@@ -1288,11 +1293,20 @@ def tilt_widened_edge(bottom_edge: float, top_edge: float) -> float:
     return lerp(bottom_edge, top_edge, current_stage_tilt())
 
 
-def transform_vec(v: Vec2) -> Vec2:
+def rotate_with_camera(v: Vec2) -> Vec2:
     return Vec2(
-        v.x * DynamicLayout.w_scale + DynamicLayout.x_translate,
-        v.y * DynamicLayout.h_scale + DynamicLayout.t,
-    ).rotate(-DynamicLayout.rotate)
+        v.x * DynamicLayout.camera_cos - v.y * DynamicLayout.camera_sin,
+        v.x * DynamicLayout.camera_sin + v.y * DynamicLayout.camera_cos,
+    )
+
+
+def transform_vec(v: Vec2) -> Vec2:
+    return rotate_with_camera(
+        Vec2(
+            v.x * DynamicLayout.w_scale + DynamicLayout.x_translate,
+            v.y * DynamicLayout.h_scale + DynamicLayout.t,
+        )
+    )
 
 
 def transform_quad(q: QuadLike) -> Quad:
@@ -1406,12 +1420,11 @@ def layout_stage_cover_and_line(l: float = -6, r: float = 6) -> tuple[Quad, Quad
 def layout_full_width_stage_cover() -> Quad:
     pre_b = lerp(APPROACH_SCALE, 1.0, stage_cover_amount()) * DynamicLayout.h_scale + DynamicLayout.t
     big = 20.0
-    rot = -DynamicLayout.rotate
     return Quad(
-        bl=Vec2(-big, pre_b).rotate(rot),
-        br=Vec2(big, pre_b).rotate(rot),
-        tl=Vec2(-big, big).rotate(rot),
-        tr=Vec2(big, big).rotate(rot),
+        bl=rotate_with_camera(Vec2(-big, pre_b)),
+        br=rotate_with_camera(Vec2(big, pre_b)),
+        tl=rotate_with_camera(Vec2(-big, big)),
+        tr=rotate_with_camera(Vec2(big, big)),
     )
 
 
@@ -1474,9 +1487,12 @@ def layout_note_body_fallback(lane: float, size: float, travel: float, *, slim: 
 def layout_tick(lane: float, travel: float) -> Quad:
     center = transformed_vec_at(lane, travel)
     h = -DynamicLayout.scaled_note_h * tilt_width_factor(travel)
-    rot = -DynamicLayout.rotate
-    dx = Vec2(h, 0).rotate(rot)
-    dy = Vec2(0, h).rotate(rot)
+    return tick_quad(center, h)
+
+
+def tick_quad(center: Vec2, half_size: float) -> Quad:
+    dx = rotate_with_camera(Vec2(half_size, 0))
+    dy = dx.orthogonal()
     return Quad(
         bl=center - dx - dy,
         tl=center - dx + dy,
@@ -1523,7 +1539,7 @@ def layout_flick_arrow(
     base_tr = base_br + up
     offset_scale = animation_progress if not is_down else 1 - animation_progress
     offset = (
-        Vec2(animation_top_x_offset * DynamicLayout.w_scale, 2 * DynamicLayout.w_scale).rotate(-DynamicLayout.rotate)
+        rotate_with_camera(Vec2(animation_top_x_offset * DynamicLayout.w_scale, 2 * DynamicLayout.w_scale))
         * offset_scale
         * tilt_width_factor(travel)
     )
@@ -1603,7 +1619,7 @@ def layout_slot_glow_effect(lane: float, size: float, height: float, y_offset: f
     s = 1 + 0.25 * Options.slot_effect_size
     travel = judge_line_travel(y_offset)
     h = 4.25 * DynamicLayout.w_scale * Options.slot_effect_size * tilt_width_factor(travel)
-    up = Vec2(0, h).rotate(-DynamicLayout.rotate)
+    up = rotate_with_camera(Vec2(0, h))
     l_min = transformed_vec_at(lane - size, travel)
     r_min = transformed_vec_at(lane + size, travel)
     l_max = transformed_vec_at((lane - size) * s, travel) + up
@@ -1665,16 +1681,7 @@ def layout_circular_effect(lane: float, w: float, h: float, y_offset: float = 0.
 def layout_tick_effect(lane: float, y_offset: float = 0.0) -> Quad:
     travel = judge_line_travel(y_offset)
     w = 4 * DynamicLayout.w_scale * Options.note_effect_size * tilt_width_factor(travel)
-    center = transformed_vec_at(lane, travel)
-    rot = -DynamicLayout.rotate
-    dx = Vec2(w, 0).rotate(rot)
-    dy = Vec2(0, w).rotate(rot)
-    return Quad(
-        bl=center - dx - dy,
-        tl=center - dx + dy,
-        tr=center + dx + dy,
-        br=center + dx - dy,
-    )
+    return tick_quad(transformed_vec_at(lane, travel), w)
 
 
 def layout_slide_connector_segment(
@@ -1706,25 +1713,11 @@ def layout_slide_connector_segment(
             tr=Vec2(end_right_x, end_y),
         )
     else:
-        camera_cos = cos(-DynamicLayout.rotate)
-        camera_sin = sin(-DynamicLayout.rotate)
         result @= Quad(
-            bl=Vec2(
-                start_left_x * camera_cos - start_y * camera_sin,
-                start_left_x * camera_sin + start_y * camera_cos,
-            ),
-            br=Vec2(
-                start_right_x * camera_cos - start_y * camera_sin,
-                start_right_x * camera_sin + start_y * camera_cos,
-            ),
-            tl=Vec2(
-                end_left_x * camera_cos - end_y * camera_sin,
-                end_left_x * camera_sin + end_y * camera_cos,
-            ),
-            tr=Vec2(
-                end_right_x * camera_cos - end_y * camera_sin,
-                end_right_x * camera_sin + end_y * camera_cos,
-            ),
+            bl=rotate_with_camera(Vec2(start_left_x, start_y)),
+            br=rotate_with_camera(Vec2(start_right_x, start_y)),
+            tl=rotate_with_camera(Vec2(end_left_x, end_y)),
+            tr=rotate_with_camera(Vec2(end_right_x, end_y)),
         )
     return result
 
