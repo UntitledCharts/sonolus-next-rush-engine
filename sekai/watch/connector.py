@@ -73,6 +73,8 @@ class WatchConnector(WatchArchetype):
     kind: ConnectorKind = entity_data()
     ease_type: EaseType = entity_data()
     shared_stage_transform: bool = entity_data()
+    shared_trajectory: bool = entity_data()
+    identity_stage: bool = entity_data()
     start_time: float = entity_data()
     scheduled_spawn_time: float = entity_data()
     end_time: float = entity_data()

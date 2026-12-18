@@ -61,7 +61,7 @@ from sekai.lib.layout import (
     tilt_width_factor,
     transformed_vec_at,
 )
-from sekai.lib.note_geometry import input_geometry, prepare_connector_elevation, share_stage_transform
+from sekai.lib.note_geometry import input_geometry, prepare_connector_elevation, share_stage_transform, share_trajectory
 from sekai.lib.note_style import NoteStyle
 from sekai.lib.options import Options
 from sekai.lib.particle import ActiveParticles, get_styled_connector_particles
@@ -776,6 +776,8 @@ def get_connector_render_info(kind: ConnectorKind, layer: ConnectorLayer) -> Con
         head_alpha_frac=0.0,
         tail_alpha_frac=1.0,
     )
+    if Options.disable_fake_notes and is_fake_connector(base_kind):
+        result.alpha = 0.0
     if base_kind != ConnectorKind.NONE:
         result.depth_layer = get_connector_depth_layer(base_kind, layer)
         result.normal_depth_order = get_connector_depth_order(base_kind)
@@ -790,10 +792,19 @@ def prepare_note_connector(connector: Connector | WatchConnector):
         head.has_time_attachment or tail.has_time_attachment
     )
     connector.shared_stage_transform = share_stage_transform(head, tail)
+    connector.shared_trajectory = share_trajectory(head, tail)
+    connector.identity_stage = (
+        connector.shared_stage_transform
+        and head.elevation == 0
+        and (head.stage_ref.index <= 0 or head.stage_ref.get().first_transform_change_ref.index <= 0)
+    )
     connector.kind = segment_head.segment_kind
     connector.render_info = get_connector_render_info(connector.kind, segment_head.segment_layer)
     connector.ease_type = head.connector_ease
-    if is_guide_connector(connector.render_info.base_kind):
+    if connector.shared_trajectory and connector.shared_stage_transform:
+        # The ribbon has no height. The slide can still have a head and hitboxes.
+        connector.render_info.alpha = 0.0
+    elif is_guide_connector(connector.render_info.base_kind):
         # The authored opacity domain is fixed, even on moving stages.
         connector.render_info.head_alpha_frac = get_connector_alpha_frac(head, segment_head, segment_tail)
         connector.render_info.tail_alpha_frac = get_connector_alpha_frac(tail, segment_head, segment_tail)
@@ -819,14 +830,24 @@ def draw_note_connector(connector: Connector | WatchConnector, visual_state: Con
         return
     tail_offset = tail.visual_y_offset
     head_offset = tail_offset if shared_stage_transform else head.visual_y_offset
-    tail_visual_progress = (
-        note_progress(tail, connector.tail_trajectory_first, connector.tail_trajectory_second, time()) - tail_offset
-    )
+    tail_progress = note_progress(tail, connector.tail_trajectory_first, connector.tail_trajectory_second, time())
+    tail_visual_progress = tail_progress - tail_offset
     head_passed = time() >= head.target_time and not segment_head.segment_through_judge_line
     head_frac = 0.0
     if head_passed:
         head_frac = safe_unlerp_clamped(head.target_time, tail.target_time, time())
         head_visual_progress = 1.0 - lerp(head_offset, tail_offset, head_frac)
+    elif connector.shared_trajectory:
+        # Different stages can also coincide for part of their animation.
+        if (
+            head_offset == tail_offset
+            and head.elevation == tail.elevation
+            and segment_head.segment_presentation == SegmentPresentation.DEFAULT
+            and (head.stage_ref.index <= 0 or not head.stage_ref.get().props.has_transform())
+            and (tail.stage_ref.index <= 0 or not tail.stage_ref.get().props.has_transform())
+        ):
+            return
+        head_visual_progress = tail_progress - head_offset
     else:
         head_visual_progress = (
             note_progress(head, connector.head_trajectory_first, connector.head_trajectory_second, time()) - head_offset
@@ -839,7 +860,7 @@ def draw_note_connector(connector: Connector | WatchConnector, visual_state: Con
     head_transform = +StageTransform
     tail_transform = +StageTransform
     # Only a shared stage can discard the pivot without affecting rotation blends.
-    if shared_stage_transform and not tail.has_stage_transform():
+    if connector.identity_stage or (shared_stage_transform and not tail.has_stage_transform()):
         if segment_head.segment_presentation == SegmentPresentation.DEFAULT and (
             max(head_visual_progress, tail_visual_progress) <= DynamicLayout.connector_start
             or min(head_visual_progress, tail_visual_progress) >= DynamicLayout.connector_cutoff
@@ -1001,8 +1022,6 @@ def draw_connector(
             assert_never(presentation)
 
     base_kind = render_info.base_kind
-    if Options.disable_fake_notes and is_fake_connector(base_kind):
-        return
     if base_kind == ConnectorKind.NONE or (head_alpha <= 0 and tail_alpha <= 0):
         return
     active_sprite = render_info.active_sprite
