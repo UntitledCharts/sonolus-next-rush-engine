@@ -49,12 +49,13 @@ from sekai.lib.layout import (
     iter_slot_lanes,
     judge_line_travel,
     layout_circular_effect,
+    layout_elevation_connector,
     layout_linear_effect,
     layout_slide_connector_segment,
     layout_slot_glow_effect,
+    lerp_point,
     rotate_with_camera,
     segment_outside_progress_range,
-    st_slide_connector_segment,
     stage_projection_blend_frac,
     stage_transform_is_identity,
     tilt_width_factor,
@@ -2142,17 +2143,19 @@ def draw_straight_connector(
     first, last = visible_gradient_range(layout, count)
     if first > 0:
         frac = first * step
-        left @= lerp(bl, tl, frac)
-        right @= lerp(br, tr, frac)
+        left @= lerp_point(bl, tl, frac)
+        right @= lerp_point(br, tr, frac)
         alpha = lerp(start_alpha, end_alpha, frac)
-    for i in range(first + 1, last + 1):
+    i = first
+    while i < last:
+        i += 1
         frac = i * step
         # Share the interior edges exactly and end on the projected tail.
         next_left = +layout.tl
         next_right = +layout.tr
         if i < count:
-            next_left @= lerp(bl, tl, frac)
-            next_right @= lerp(br, tr, frac)
+            next_left @= lerp_point(bl, tl, frac)
+            next_right @= lerp_point(br, tr, frac)
         next_alpha = lerp(start_alpha, end_alpha, frac)
         a = clamp((alpha + next_alpha) / 2 * opacity, 0, 1)
         if a > 0:
@@ -2314,13 +2317,12 @@ def draw_connector_default(
             and head_transform.sr == tail_transform.sr
         ):
             # At fixed travel and rotation, interpolate both edges in screen space.
-            layout = st_slide_connector_segment(
+            layout = layout_elevation_connector(
                 start_lane,
                 start_size,
-                start_travel,
                 end_lane,
                 end_size,
-                end_travel,
+                start_travel,
                 head_transform.to_screen_transform(),
                 tail_transform.to_screen_transform(),
             )
@@ -2510,10 +2512,8 @@ def draw_connector_default(
             segment_count > 1
             and straight_on_flat
             and len(sample_fracs) == 0
-            and start_frac == 0
-            and end_frac == 1
             and start_travel >= end_travel
-            and min(head_size, tail_size) >= 0
+            and min(start_size, end_size) >= 0
         ):
             left, right = +render_cache.left, +render_cache.right
             render_cache.project_fixed_edge(end_lane, end_size, end_travel, has_transform)

@@ -1764,32 +1764,22 @@ def layout_slide_connector_segment(
     return result
 
 
-def st_slide_connector_segment(
+def layout_elevation_connector(
     start_lane: float,
     start_size: float,
-    start_travel: float,
     end_lane: float,
     end_size: float,
-    end_travel: float,
+    travel: float,
     start_transform: StageScreenTransform,
     end_transform: StageScreenTransform,
 ) -> Quad:
-    result = +Quad
-    if start_travel >= end_travel:
-        result @= Quad(
-            bl=start_transform.apply(perspective_vec(start_lane - start_size, 1, start_travel)),
-            br=start_transform.apply(perspective_vec(start_lane + start_size, 1, start_travel)),
-            tl=end_transform.apply(perspective_vec(end_lane - end_size, 1, end_travel)),
-            tr=end_transform.apply(perspective_vec(end_lane + end_size, 1, end_travel)),
-        )
-    else:
-        result @= Quad(
-            bl=end_transform.apply(perspective_vec(end_lane - end_size, 1, end_travel)),
-            br=end_transform.apply(perspective_vec(end_lane + end_size, 1, end_travel)),
-            tl=start_transform.apply(perspective_vec(start_lane - start_size, 1, start_travel)),
-            tr=start_transform.apply(perspective_vec(start_lane + start_size, 1, start_travel)),
-        )
-    return result
+    layout = layout_slide_connector_segment(start_lane, start_size, travel, end_lane, end_size, travel)
+    return Quad(
+        bl=start_transform.apply(layout.bl),
+        br=start_transform.apply(layout.br),
+        tl=end_transform.apply(layout.tl),
+        tr=end_transform.apply(layout.tr),
+    )
 
 
 def layout_sim_line(
