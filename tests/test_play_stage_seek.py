@@ -9,6 +9,7 @@ from sonolus.script.debug import simulation_context
 from sonolus.script.interval import Interval
 
 from sekai.lib import stage
+from sekai.lib.custom_elements import LifeManager
 from sekai.lib.ease import EaseType
 from sekai.play import mode, static_stage
 
@@ -92,6 +93,8 @@ class PlayStageSeekTests(unittest.TestCase):
     def test_level_entity_keeps_layout_and_drawing_callbacks(self):
         assert Initialization in mode.play_mode.archetypes
         entity: Any = SimpleNamespace(score_cache=SimpleNamespace(ready=True), dead_time=0)
+        # Preprocess sets the gauge scale for every level; the drawing callback divides by it.
+        LifeManager.scale = 1
         with (
             patch.object(static_stage, "refresh_layout") as refresh,
             patch.object(static_stage, "is_skip", return_value=True, create=True),
