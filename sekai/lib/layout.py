@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from enum import IntEnum
-from math import atan, ceil, cos, floor, log, pi, sin
+from math import atan, ceil, cos, floor, inf, log, pi, sin
 from typing import Any, Protocol, Self, assert_never, cast
 
 from sonolus.script.archetype import EntityRef, get_archetype_by_name
@@ -16,7 +16,7 @@ from sonolus.script.vec import Vec2
 
 from sekai.lib import archetype_names
 from sekai.lib.baseevent import get_event_as, next_event_time_in_list, query_event_list
-from sekai.lib.ease import EaseType, eased_range, event_progress
+from sekai.lib.ease import EaseType, eased_range, event_progress, is_in_step_ease
 from sekai.lib.level_config import EngineRevision, LevelConfig
 from sekai.lib.options import Options, StageCoverNoteSpeedCompensation
 
@@ -90,6 +90,7 @@ class Layout:
     default_preempt: float
     cover_depth: float
     cutoff_depth: float
+    changing_tilt: bool
     spawn_progress_start: float
     spawn_progress_cutoff: float
     flick_speed_threshold: float
@@ -337,8 +338,7 @@ def rotation_center_fixed_point(
         y -= (1 - anchor_weight) * center_lift
     elif center == StageRotationCenter.VANISHING_POINT:
         # Where the lanes converge, held below the minimum tilt for extending the stage.
-        vanish_tilt = max(camera.stage_tilt, STAGE_TILT_VANISH_MIN)
-        y = -(1 - vanish_tilt) * STAGE_WIDTH_MID / vanish_tilt * camera.h_scale + camera.t
+        y = -stage_extension(camera.stage_tilt) * camera.h_scale + camera.t
     return Vec2(camera.x_translate, y).rotate(-camera.rotate)
 
 
@@ -784,6 +784,7 @@ def init_layout():
     Layout.spawn_depth = approach_curve_base(Layout.approach_start)
     Layout.default_preempt = preempt_time()
 
+    Layout.changing_tilt = False
     bg = background()
     if is_play() or is_watch():
         max_rotation = prepare_camera_track()
@@ -812,6 +813,8 @@ class CameraChangeLike(Protocol):
     zoom_target: Vec2
     rotate: float
     stage_tilt: float
+    tilt_until: float
+    approach_start: float
     ease: EaseType
     next_ref: EntityRef
     prev_ref: EntityRef
@@ -856,13 +859,38 @@ def prepare_camera_track() -> float:
             camera.stage_tilt,
         )
         result = max(result, abs(camera.rotate))
-        if camera.next_ref.index > 0:
-            lower, upper = eased_range(
-                camera.rotate, get_event_as(camera.next_ref, camera_archetype).rotate, camera.ease
-            )
-            result = max(result, -lower, upper)
+        if camera.next_ref.index <= 0:
+            break
+        following = get_event_as(camera.next_ref, camera_archetype)
+        lower, upper = eased_range(camera.rotate, following.rotate, camera.ease)
+        result = max(result, -lower, upper)
+        if camera.stage_tilt != following.stage_tilt:
+            Layout.changing_tilt = True
         ref.index = camera.next_ref.index
+
+    if Layout.changing_tilt:
+        prepare_tilt_windows(ref)
     return result
+
+
+def prepare_tilt_windows(last: EntityRef):
+    """Keep the same approach bound across camera moves that leave tilt unchanged."""
+    ref = +last
+    until = inf
+    start = 0.0
+    while ref.index > 0:
+        camera = get_event_as(ref, _camera_change_archetype())
+        changed = camera.next_ref.index <= 0
+        if camera.next_ref.index > 0:
+            following = get_event_as(camera.next_ref, _camera_change_archetype())
+            if camera.stage_tilt != following.stage_tilt:
+                changed = True
+                until = following.time if is_in_step_ease(camera.ease) else camera.time
+        if changed:
+            start = approach_progress_start(stage_extension(camera.stage_tilt), camera.stage_tilt)
+        camera.approach_start = start
+        camera.tilt_until = until
+        ref.index = camera.prev_ref.index
 
 
 def background_camera_zoom(bg: QuadLike, max_rotation: float) -> float:
@@ -1006,8 +1034,7 @@ def refresh_layout():
 
     DynamicLayout.width_offset = (1 - tilt) * STAGE_WIDTH_MID
     DynamicLayout.safe_lane_t = (1e-4 - DynamicLayout.width_offset) / max(tilt, 1e-6)
-    vanish_tilt = max(tilt, STAGE_TILT_VANISH_MIN)
-    vanish_ext = (1 - vanish_tilt) * STAGE_WIDTH_MID / vanish_tilt
+    vanish_ext = stage_extension(tilt)
     DynamicLayout.lane_t = LANE_T - vanish_ext
     DynamicLayout.lane_b = LANE_B + vanish_ext
     if LevelConfig.dynamic_stages:
@@ -1040,10 +1067,7 @@ def refresh_layout():
     DynamicLayout.center_lift = centered_judge_line_lift(current)
     DynamicLayout.scaled_note_h = DynamicLayout.note_h * DynamicLayout.h_scale
 
-    if stage_cover_amount():
-        DynamicLayout.progress_start = inverse_approach(Layout.cover_depth)
-    else:
-        DynamicLayout.progress_start = inverse_approach(Layout.cover_depth - vanish_ext)
+    DynamicLayout.progress_start = approach_progress_start(vanish_ext)
     DynamicLayout.progress_cutoff = inverse_approach(Layout.cutoff_depth)
     # Connectors without rotation or vertical translation share these screen bounds.
     start, end = DynamicLayout.progress_start, DynamicLayout.progress_cutoff
@@ -1215,43 +1239,47 @@ def inverse_approach(approach_value: float, tilt: float | None = None) -> float:
     return inverse_approach_slice(approach_value, tilt, Layout.spawn_depth)
 
 
+def stage_extension(tilt: float) -> float:
+    tilt = max(tilt, STAGE_TILT_VANISH_MIN)
+    return (1 - tilt) * STAGE_WIDTH_MID / tilt
+
+
+def approach_progress_start(extension: float, tilt: float | None = None) -> float:
+    depth = Layout.cover_depth if stage_cover_amount() else Layout.cover_depth - extension
+    return inverse_approach(depth, tilt)
+
+
 def _compute_conservative_progress_bounds() -> Interval:
     """Bound spawn progress for tilt, stage cover, and drawing cutoffs.
 
     Stage y offsets are handled separately by the spawn search.
     """
-    fixed_tilt = 1.0
-    changing_tilt = False
-    if is_play() or is_watch():
-        ref = +_initialization_archetype().at(0).first_camera_ref
-        if ref.index > 0:
-            fixed_tilt = get_event_as(ref, _camera_change_archetype()).stage_tilt
-        while ref.index > 0:
-            camera = get_event_as(ref, _camera_change_archetype())
-            if camera.stage_tilt != fixed_tilt:
-                changing_tilt = True
-            ref.index = camera.next_ref.index
-    if changing_tilt:
-        spawn_depth = Layout.spawn_depth
+    if Layout.changing_tilt:
+        # The minimum tilt for extending the stage covers the longest approach.
         if stage_cover_amount():
-            # The cover hides notes before the approach starts.
             lower = 0.0
         else:
-            # Use the minimum tilt for extending the stage so notes spawn before they can become visible.
-            vanish_ext = (1 - STAGE_TILT_VANISH_MIN) * STAGE_WIDTH_MID / STAGE_TILT_VANISH_MIN
+            vanish_ext = stage_extension(STAGE_TILT_VANISH_MIN)
             lower = inverse_approach_slice(APPROACH_SCALE - vanish_ext, STAGE_TILT_VANISH_MIN, APPROACH_SCALE)
         # Past the judgment line, the flat stage gives the largest progress at the cutoff.
-        upper = max(1.0, (Layout.cutoff_depth - spawn_depth) / (1 - spawn_depth))
+        upper = max(1.0, (Layout.cutoff_depth - Layout.spawn_depth) / (1 - Layout.spawn_depth))
     else:
-        vanish_tilt = max(fixed_tilt, STAGE_TILT_VANISH_MIN)
-        vanish_ext = (1 - vanish_tilt) * STAGE_WIDTH_MID / vanish_tilt
-        start_depth = Layout.cover_depth if stage_cover_amount() else Layout.cover_depth - vanish_ext
-        lower = inverse_approach(start_depth, fixed_tilt)
-        upper = inverse_approach(Layout.cutoff_depth, fixed_tilt)
-    # Spawn early enough for note geometry, arrows, and attachments.
-    lower = min(lower, -3.0)
-    upper = max(upper, 3.0)
-    return Interval(lower, upper)
+        lower = DynamicLayout.progress_start
+        upper = DynamicLayout.progress_cutoff
+    return Interval(min(lower, -3.0), max(upper, 3.0))
+
+
+def camera_approach_window(t: float) -> tuple[float, float]:
+    """Return the approach start and the next time the tilt can change."""
+    start, until = DynamicLayout.progress_start, inf
+    if Layout.changing_tilt:
+        first = _initialization_archetype().at(0).first_camera_ref
+        ref, _ = query_event_list(first, t, lambda e: e.time)
+        if ref.index <= 0:
+            ref.index = first.index
+        camera = get_event_as(ref, _camera_change_archetype())
+        start, until = camera.approach_start, camera.tilt_until
+    return start, until
 
 
 def conservative_progress_bounds() -> Interval:

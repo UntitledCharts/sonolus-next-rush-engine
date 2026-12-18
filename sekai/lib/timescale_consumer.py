@@ -9,6 +9,7 @@ from sonolus.script.record import Record
 
 from sekai.lib import archetype_names
 from sekai.lib.ease import is_in_step_ease, safe_unlerp_clamped
+from sekai.lib.layout import camera_approach_window, conservative_progress_bounds
 from sekai.lib.stage import stage_note_visibility_end_before, stage_note_visibility_start
 from sekai.lib.timescale import (
     MIN_START_TIME,
@@ -23,7 +24,7 @@ from sekai.lib.timescale import (
     timescale_change_archetype,
     timescale_group_archetype,
 )
-from sekai.lib.timescale_visibility import SPAWN_PADDING, VisibilitySource, get_sources_visual_spawn_time
+from sekai.lib.timescale_visibility import SPAWN_PADDING, VisibilitySource, first_visible
 
 
 def register_note_group_window(note: Any, start: float, end: float) -> None:
@@ -51,7 +52,7 @@ class StoppedProgress(Record):
             return
         # Undo early spawn padding to try the event near the first visible frame.
         # The draw callback checks the actual event, including after Watch seeks.
-        start = min(head.spawn_eligibility_time, tail.spawn_eligibility_time) + SPAWN_PADDING
+        start = connector_approach_start(head, tail) + SPAWN_PADDING
         ref = locate_time_from(group_index, start, group.lookup_ref, use_visibility_index=True)
         if ref <= 0:
             return
@@ -306,9 +307,37 @@ def append_note_visibility_sources(note: Any, sources: VarArray[VisibilitySource
         _append_visibility_source(note, sources, offsets, False)
 
 
-def note_visual_spawn_time(note: Any, latest: float) -> float:
-    if latest < MIN_START_TIME:
-        return inf
+def note_spawn_times(note: Any, latest: float) -> tuple[float, float]:
     sources = +VarArray[VisibilitySource, Dim[4]]
     append_note_visibility_sources(note, sources)
-    return get_sources_visual_spawn_time(sources, latest)
+    bounds = conservative_progress_bounds()
+    # Keep the original eligibility window. Reversing connectors can have one
+    # endpoint on each side of the screen long before either becomes eligible.
+    low, high = bounds.start, bounds.end
+    eligible, approach = inf, -inf
+    until = inf
+    # Keep one call site for the inlined visibility search.
+    for i in range(2):
+        first = first_visible(sources, low, high, MIN_START_TIME, min(latest, until))
+        if i == 0:
+            eligible = first
+            if first >= latest:
+                break
+            start, until = camera_approach_window(first)
+            if first >= until or start <= low:
+                break
+            # Search from the beginning to catch jumps past the entire screen.
+            # Before eligibility the endpoint can only be below both lower
+            # bounds or beyond the upper bound, regardless of the earlier tilt.
+            low, high = start, inf
+        else:
+            approach = min(first, until - SPAWN_PADDING)
+    return eligible, approach
+
+
+def connector_approach_start(head: Any, tail: Any) -> float:
+    # Before either end reaches the approach, the entire span is out of range.
+    return max(
+        min(head.spawn_eligibility_time, tail.spawn_eligibility_time),
+        min(head.approach_time, tail.approach_time),
+    )

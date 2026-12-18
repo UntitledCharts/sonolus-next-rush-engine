@@ -83,9 +83,9 @@ from sekai.lib.timescale import (
     TrajectoryCache,
 )
 from sekai.lib.timescale_consumer import (
+    note_spawn_times,
     note_visibility_end,
     note_visibility_start,
-    note_visual_spawn_time,
     register_note_group_window,
 )
 from sekai.play.note import derive_note_archetypes
@@ -123,6 +123,7 @@ class WatchBaseNote(WatchArchetype):
     target_time: float = entity_data()
     visual_start_time: float = entity_data()
     visual_end_time: float = entity_data()
+    approach_time: float = entity_data()
     spawn_eligibility_time: float = entity_data()
     scheduled_spawn_time: float = entity_data()
     target_position: TargetPosition = entity_data()
@@ -187,11 +188,11 @@ class WatchBaseNote(WatchArchetype):
             prepare_note_attachment(self)
 
         end_time = max(self.target_time, self.despawn_time())
-        natural_start_time = note_visual_spawn_time(self, end_time)
+        natural_start_time, self.approach_time = note_spawn_times(self, end_time)
         if not self.is_scored:
             self.visual_end_time = min(self.target_time, note_visibility_end(self))
             end_time = self.visual_end_time
-        self.visual_start_time = note_visibility_start(self, natural_start_time)
+        self.visual_start_time = note_visibility_start(self, max(natural_start_time, self.approach_time))
         if not self.is_scored and self.visual_start_time >= self.visual_end_time:
             self.visual_start_time = inf
         start_time = self.visual_start_time

@@ -49,6 +49,7 @@ from sekai.lib.timescale import (
 )
 from sekai.lib.timescale_consumer import (
     StoppedProgress,
+    connector_approach_start,
     connector_visibility_end,
     connector_visibility_start,
     extend_note_chain_stage_windows,
@@ -121,8 +122,7 @@ class WatchConnector(WatchArchetype):
 
         start_time = min(
             self.visual_active_interval.start,
-            head.spawn_eligibility_time,
-            tail.spawn_eligibility_time,
+            connector_approach_start(head, tail),
         )
         # Hidden active sections still provide slide-head ownership and hitboxes.
         if self.active_head_ref.index <= 0:

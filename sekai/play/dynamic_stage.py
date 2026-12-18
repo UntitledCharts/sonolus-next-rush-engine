@@ -73,6 +73,8 @@ class CameraChange(PlayArchetype, BaseEvent):
 
     time: float = entity_data()
     zoom_target: Vec2 = entity_data()
+    tilt_until: float = entity_data()
+    approach_start: float = entity_data()
 
     @callback(order=-4)
     def preprocess(self):

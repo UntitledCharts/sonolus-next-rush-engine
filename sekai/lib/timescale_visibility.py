@@ -168,7 +168,7 @@ def _constant_piece_spawn_time(
         source, piece = sources[i], pieces[i]
         if (
             source.preempt <= 0
-            or not -inf < piece.floor <= piece.ceiling < inf
+            or not piece.floor <= piece.ceiling < inf
             or not -DISTANCE_LIMIT < piece.distance < DISTANCE_LIMIT
             or (not is_in_step_ease(piece.easing) and piece.v0 != piece.v1)
             or piece.start == piece.end
@@ -213,7 +213,7 @@ def _can_use_visibility_indexes(
     for source in sources:
         floor = source.preempt * (1 - high - source.offset_max)
         ceiling = source.preempt * (1 - low - source.offset_min)
-        if source.preempt <= 0 or not -DISTANCE_LIMIT < floor <= ceiling < DISTANCE_LIMIT:
+        if source.preempt <= 0 or not floor <= ceiling < DISTANCE_LIMIT or (high != inf and floor <= -DISTANCE_LIMIT):
             return False
         if source.group > 0 and _require_group(source.group).has_scroll:
             return False

@@ -54,6 +54,7 @@ from sekai.lib.timescale import (
 )
 from sekai.lib.timescale_consumer import (
     StoppedProgress,
+    connector_approach_start,
     connector_visibility_end,
     connector_visibility_start,
     extend_note_chain_stage_windows,
@@ -158,8 +159,7 @@ class Connector(PlayArchetype):
         start_time = min(
             self.visual_active_interval.start,
             self.input_active_interval.start,
-            head.spawn_eligibility_time,
-            tail.spawn_eligibility_time,
+            connector_approach_start(head, tail),
         )
         if self.active_head_ref.index <= 0:
             self.end_time = connector_visibility_end(
@@ -174,6 +174,10 @@ class Connector(PlayArchetype):
         spawn_time = start_time
         if self.active_head_ref.index > 0:
             spawn_time = min(spawn_time, self.active_head.target_time + min(0, input_offset()))
+
+        if self.head_ref.index == self.active_head_ref.index:
+            # The manager spawned in initialize starts updating on the next frame.
+            spawn_time = min(spawn_time, head.spawn_eligibility_time, tail.spawn_eligibility_time)
 
         head.extend_stage_windows(spawn_time - 1.0, self.end_time + 1.0)
         tail.extend_stage_windows(spawn_time - 1.0, self.end_time + 1.0)
