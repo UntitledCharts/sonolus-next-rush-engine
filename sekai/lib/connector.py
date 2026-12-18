@@ -86,6 +86,8 @@ CONNECTOR_SLOT_SPAWN_PERIOD = 0.2
 CONNECTOR_THROUGH_JUDGE_LINE_DESPAWN_DELAY = 5.0
 CONNECTOR_LENIENCY = 1
 CONNECTOR_ZERO_SIZE_FALLBACK = 1e-3
+# Allow twice the strip width for sprite overhang. Project skins do not extend past the two ends.
+CONNECTOR_SCREEN_MARGIN = 0.01
 CONNECTOR_ALPHA_ERROR = 1 / 192
 CONNECTOR_ALPHA_SEGMENT_LENGTH = 2 * (32 / 1080)
 CONNECTOR_MIN_SEGMENT_LENGTH = 2 * (4 / 1080)
@@ -1641,10 +1643,10 @@ def connector_band_off_screen(
         dx *= abs(transform.a00)
         dy *= abs(transform.a10)
     return (
-        max(first.x, last.x) < screen().l - dx - 0.01
-        or min(first.x, last.x) > screen().r + dx + 0.01
-        or max(first.y, last.y) < screen().b - dy - 0.01
-        or min(first.y, last.y) > screen().t + dy + 0.01
+        max(first.x, last.x) < screen().l - dx - CONNECTOR_SCREEN_MARGIN
+        or min(first.x, last.x) > screen().r + dx + CONNECTOR_SCREEN_MARGIN
+        or max(first.y, last.y) < screen().b - dy - CONNECTOR_SCREEN_MARGIN
+        or min(first.y, last.y) > screen().t + dy + CONNECTOR_SCREEN_MARGIN
     )
 
 
@@ -2190,6 +2192,25 @@ def elevation_connector_fracs(
         remaining_turns -= 1
 
 
+def visible_gradient_range(layout: Quad, count: int) -> tuple[int, int]:
+    """Return the first and last edge indices without changing the gradient's sample spacing."""
+    first = 0
+    last = count
+    # Only long gradients repay the extra horizontal clipping work.
+    if count > 8:
+        start = (layout.bl.x + layout.br.x) / 2
+        end = (layout.tl.x + layout.tr.x) / 2
+        # Double the half-width for sprite overhang, as in connector_band_off_screen.
+        padding = max(abs(layout.bl.x - layout.br.x), abs(layout.tl.x - layout.tr.x)) + CONNECTOR_SCREEN_MARGIN
+        lo, hi = screen().l - padding, screen().r + padding
+        if start != end and (min(start, end) < lo or max(start, end) > hi):
+            a = safe_unlerp_clamped(start, end, lo)
+            b = safe_unlerp_clamped(start, end, hi)
+            first = floor(min(a, b) * count)
+            last = ceil(max(a, b) * count)
+    return first, last
+
+
 def draw_straight_connector(
     layout: Quad,
     visual_state: ConnectorVisualState,
@@ -2220,7 +2241,13 @@ def draw_straight_connector(
     left = +layout.bl
     right = +layout.br
     alpha = start_alpha
-    for i in range(1, count + 1):
+    first, last = visible_gradient_range(layout, count)
+    if first > 0:
+        frac = first * step
+        left @= lerp(bl, tl, frac)
+        right @= lerp(br, tr, frac)
+        alpha = lerp(start_alpha, end_alpha, frac)
+    for i in range(first + 1, last + 1):
         frac = i * step
         # Share the interior edges exactly and end on the projected tail.
         next_left = +layout.tl
