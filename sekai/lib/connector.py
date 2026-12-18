@@ -914,6 +914,24 @@ def draw_note_connector(connector: Connector | WatchConnector, visual_state: Con
         head_note_alpha *= lerp(segment_head.segment_alpha, segment_tail.segment_alpha, head_alpha_frac)
         tail_note_alpha *= lerp(segment_head.segment_alpha, segment_tail.segment_alpha, info.tail_alpha_frac)
 
+    # Compare heights before projection. When only height rises on one stage, clamping
+    # cannot bend either edge. One quad keeps the head's depth. Descending spans use
+    # the rounded, interpolated tail depth and gradients need a depth for each strip.
+    straight_elevation = (
+        connector.ease_over_elevation
+        and not head.is_attached
+        and not tail.is_attached
+        and (
+            _unprojected_elevation(head) == _unprojected_elevation(tail)
+            or (
+                head.stage_ref.index == tail.stage_ref.index
+                and head.elevation < tail.elevation
+                and head_lane == tail_lane
+                and head_size == tail.size
+                and head_note_alpha == tail_note_alpha
+            )
+        )
+    )
     draw_connector(
         render_info=connector.render_info,
         visual_state=visual_state,
@@ -928,13 +946,7 @@ def draw_note_connector(connector: Connector | WatchConnector, visual_state: Con
         tail_visual_progress=tail_visual_progress,
         tail_target_time=tail.target_time,
         tail_ease_frac=tail_ease_frac,
-        # Compare before the projection clamp. Attachments can move their parent stages independently.
-        constant_elevation=(
-            connector.ease_over_elevation
-            and not head.is_attached
-            and not tail.is_attached
-            and _unprojected_elevation(head) == _unprojected_elevation(tail)
-        ),
+        straight_elevation=straight_elevation,
         segment_head_target_time=segment_head.target_time,
         segment_head_lane=segment_head.lane,
         presentation=segment_head.segment_presentation,
@@ -978,7 +990,7 @@ def draw_connector(
     shared_transform: bool = False,
     ease_over_elevation: bool = False,
     prepare_elevation: PrepareElevation | None = None,
-    constant_elevation: bool = False,
+    straight_elevation: bool = False,
 ):
     match presentation:
         case SegmentPresentation.DEFAULT:
@@ -1095,7 +1107,7 @@ def draw_connector(
                     constant_interp_frac=constant_interp_frac,
                     ease_over_elevation=ease_over_elevation,
                     prepare_elevation=prepare_elevation,
-                    constant_elevation=constant_elevation,
+                    straight_elevation=straight_elevation,
                     elevation_start_frac=0.0 if first_piece else split_frac,
                     elevation_end_frac=1.0 if last_piece else split_frac,
                 )
@@ -2189,7 +2201,7 @@ def draw_connector_default(
     constant_interp_frac: float = -1.0,
     ease_over_elevation: bool = False,
     prepare_elevation: PrepareElevation | None = None,
-    constant_elevation: bool = False,
+    straight_elevation: bool = False,
     elevation_start_frac: float = 0.0,
     elevation_end_frac: float = 1.0,
 ):
@@ -2306,12 +2318,12 @@ def draw_connector_default(
             and not mask_enabled
             and start_size > 0
             and end_size > 0
-            and constant_elevation
+            and straight_elevation
             and head_transform is not None
             and tail_transform is not None
             and head_transform.sr == tail_transform.sr
         ):
-            # At fixed travel, rotation and projected height, both edges are straight.
+            # At fixed travel and rotation, interpolate both edges in screen space.
             layout = st_slide_connector_segment(
                 start_lane,
                 start_size,
