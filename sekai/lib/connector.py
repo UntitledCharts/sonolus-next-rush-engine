@@ -1618,6 +1618,36 @@ def draw_connector_masked_segment(
     render_cache.edge_valid = False
 
 
+def connector_band_off_screen(
+    start_lane: float,
+    start_size: float,
+    start_travel: float,
+    end_lane: float,
+    end_size: float,
+    end_travel: float,
+    transform: StageScreenTransform,
+) -> bool:
+    """Bound a monotone connector in a lane band on a rigid stage."""
+    # For a fixed lane, position is affine in travel even under perspective.
+    # Its midpoint line sweeps the band, with extra room for sprite overhang.
+    lane = (start_lane + end_lane) / 2
+    first = transform.apply(transformed_vec_at(lane, start_travel))
+    last = transform.apply(transformed_vec_at(lane, end_travel))
+    width = max(abs(tilt_width_factor(start_travel)), abs(tilt_width_factor(end_travel)))
+    radius = abs(start_lane - end_lane) / 2 + 2 * max(start_size, end_size, CONNECTOR_ZERO_SIZE_FALLBACK)
+    padding = radius * abs(DynamicLayout.w_scale) * width
+    dx, dy = padding, padding
+    if DynamicLayout.rotate == 0:
+        dx *= abs(transform.a00)
+        dy *= abs(transform.a10)
+    return (
+        max(first.x, last.x) < screen().l - dx - 0.01
+        or min(first.x, last.x) > screen().r + dx + 0.01
+        or max(first.y, last.y) < screen().b - dy - 0.01
+        or min(first.y, last.y) > screen().t + dy + 0.01
+    )
+
+
 def connector_is_off_screen(
     start_travel: float,
     end_travel: float,
@@ -2304,6 +2334,22 @@ def draw_connector_default(
     )
     constant_transform = has_transform and transforms_equal
     heterogeneous_endpoints = (has_transform and not constant_transform) or (mask_enabled and not same_mask_stage)
+    fixed_transform = +StageScreenTransform
+    if constant_transform and not mask_enabled:
+        assert head_transform is not None
+        fixed_transform @= head_transform.to_screen_transform()
+        if (
+            fixed_transform.elevation == 0
+            and not ease_over_elevation
+            and EaseType.LINEAR <= ease_type <= EaseType.OUT_IN_CIRC
+            and head_ease_frac == 0
+            and tail_ease_frac == 1
+            and min(head_size, tail_size) >= 0
+            and connector_band_off_screen(
+                start_lane, start_size, start_travel, end_lane, end_size, end_travel, fixed_transform
+            )
+        ):
+            return
     geometry_detail = 20.0
     alpha_range = abs(end_alpha - start_alpha) * alpha_option
     if min(start_alpha, end_alpha) * alpha_option >= 1:
@@ -2446,13 +2492,11 @@ def draw_connector_default(
         base_a = clamp(get_alpha(midpoint_time) * (start_alpha + end_alpha) / 2 * alpha_option, 0, 1)
         if base_a > 0:
             if has_transform:
-                assert head_transform is not None
-                transform = head_transform.to_screen_transform()
-                layout @= transform.transform_quad(layout)
+                layout @= fixed_transform.transform_quad(layout)
                 segment_z_normal = +z_normal
                 segment_z_active = +z_active
-                segment_z_normal.z2 += transform.elevation
-                segment_z_active.z2 += transform.elevation
+                segment_z_normal.z2 += fixed_transform.elevation
+                segment_z_active.z2 += fixed_transform.elevation
                 draw_connector_quad(
                     layout, visual_state, normal_sprite, active_sprite, segment_z_normal, segment_z_active, base_a
                 )
@@ -2496,7 +2540,7 @@ def draw_connector_default(
         assert head_transform is not None
         assert tail_transform is not None
         if fixed_stage:
-            render_cache.transform @= head_transform.to_screen_transform()
+            render_cache.transform @= fixed_transform
             fixed_z_normal.z2 += render_cache.transform.elevation
             fixed_z_active.z2 += render_cache.transform.elevation
         else:
