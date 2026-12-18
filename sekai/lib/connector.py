@@ -1186,25 +1186,25 @@ def draw_connector(
     if time() >= tail_target_time and not bypass_tail_target_time_check:
         return
 
-    z_normal = +ZIndexes
-    z_active = +ZIndexes
-    z_normal @= get_z(
+    z_normal = get_z(
         render_info.depth_layer,
         time=segment_head_target_time,
         lane=segment_head_lane,
         etc=render_info.normal_depth_order,
         invert_time=True,
     )
-    if visual_state == ConnectorVisualState.ACTIVE and active_sprite.is_available:
-        z_active @= get_z(
-            render_info.depth_layer,
-            time=segment_head_target_time,
-            lane=segment_head_lane,
-            etc=render_info.normal_depth_order - 1,
-            invert_time=True,
-        )
-    else:
-        z_active @= z_normal
+    z_active = +z_normal
+    if visual_state == ConnectorVisualState.ACTIVE:
+        if active_sprite.is_available:
+            z_active @= get_z(
+                render_info.depth_layer,
+                time=segment_head_target_time,
+                lane=segment_head_lane,
+                etc=render_info.normal_depth_order - 1,
+                invert_time=True,
+            )
+        else:
+            visual_state = ConnectorVisualState.WAITING
 
     match presentation:
         case SegmentPresentation.DEFAULT:
@@ -2933,17 +2933,18 @@ def draw_connector_quad(
     z_active: ZIndexes,
     base_a: float,
 ):
-    if visual_state == ConnectorVisualState.ACTIVE and active_sprite.is_available:
-        if Options.connector_animation:
-            a_modifier = (cos(2 * pi * time()) + 1) / 2
-            normal_sprite.draw(layout, z=z_normal.tuple, a=base_a * ease_out_cubic(a_modifier))
-            active_sprite.draw(layout, z=z_active.tuple, a=base_a * ease_out_cubic(1 - a_modifier))
-        else:
-            active_sprite.draw(layout, z=z_active.tuple, a=base_a)
-    else:
-        normal_sprite.draw(
-            layout, z=z_normal.tuple, a=base_a * (1 if visual_state != ConnectorVisualState.INACTIVE else 0.5)
-        )
+    match visual_state:
+        case ConnectorVisualState.ACTIVE:
+            if Options.connector_animation:
+                a_modifier = (cos(2 * pi * time()) + 1) / 2
+                normal_sprite.draw(layout, z=z_normal.tuple, a=base_a * ease_out_cubic(a_modifier))
+                active_sprite.draw(layout, z=z_active.tuple, a=base_a * ease_out_cubic(1 - a_modifier))
+            else:
+                active_sprite.draw(layout, z=z_active.tuple, a=base_a)
+        case ConnectorVisualState.INACTIVE:
+            normal_sprite.draw(layout, z=z_normal.tuple, a=base_a * 0.5)
+        case _:
+            normal_sprite.draw(layout, z=z_normal.tuple, a=base_a)
 
 
 class ActiveConnectorInfo(Record):
