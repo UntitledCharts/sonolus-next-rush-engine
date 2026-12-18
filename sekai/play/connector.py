@@ -31,8 +31,8 @@ from sekai.lib.connector import (
     get_connector_base_kind,
     get_connector_fractions,
     get_connector_input_leniency,
-    get_connector_render_info,
     is_fake_active_connector,
+    prepare_note_connector,
     schedule_connector_sfx,
     should_show_connector_hitbox,
     spawn_connector_slot_particles,
@@ -112,17 +112,7 @@ class Connector(PlayArchetype):
             return
         if self.active_tail_ref.index > 0 and not self.active_tail.preprocess_done:
             return
-        self.ease_over_elevation = head.beat == tail.beat
-        self.time_attachment_slice = self.ease_over_elevation and (head.has_time_attachment or tail.has_time_attachment)
-        self.shared_stage_transform = (
-            not head.is_attached
-            and not tail.is_attached
-            and head.stage_ref.index == tail.stage_ref.index
-            and head.elevation == tail.elevation
-        )
-        self.kind = self.segment_head.segment_kind
-        self.render_info = get_connector_render_info(self.kind, self.segment_head.segment_layer)
-        self.ease_type = head.connector_ease
+        prepare_note_connector(self)
         self.visual_active_interval.start = min(head.target_time, tail.target_time)
         self.visual_active_interval.end = max(head.target_time, tail.target_time)
         self.input_active_interval = self.visual_active_interval + input_offset()

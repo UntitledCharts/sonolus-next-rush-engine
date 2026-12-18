@@ -27,6 +27,7 @@ from sekai.lib.connector import (
     destroy_looped_sfx,
     draw_connector,
     draw_connector_slot_glow_effect,
+    get_connector_render_info,
     spawn_connector_slot_particles,
     spawn_linear_connector_trail_particle,
     update_circular_connector_particle,
@@ -336,7 +337,7 @@ class QueuedTutorialNoteDrawConnectorTo(Record):
             lane = lerp(self.from_note.lane, self.to_note.lane, eased_frac)
             size = lerp(self.from_note.size, self.to_note.size, eased_frac)
         draw_connector(
-            kind=kind,
+            render_info=get_connector_render_info(kind, ConnectorLayer.TOP),
             visual_state=visual_state,
             ease_type=self.ease_type,
             head_lane=lane,
@@ -351,16 +352,12 @@ class QueuedTutorialNoteDrawConnectorTo(Record):
             tail_ease_frac=1.0,
             segment_head_target_time=head_target_time,
             segment_head_lane=self.from_note.lane,
-            segment_head_alpha=1,
-            segment_tail_target_time=tail_target_time,
-            segment_tail_alpha=1,
-            layer=ConnectorLayer.TOP,
             presentation=SegmentPresentation.DEFAULT,
             bypass_tail_target_time_check=False,
             head_transform=None,
             tail_transform=None,
-            head_note_alpha=1.0,
-            tail_note_alpha=1.0,
+            head_alpha=1.0,
+            tail_alpha=1.0,
             head_mask=None,
             tail_mask=None,
         )

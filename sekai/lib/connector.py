@@ -462,6 +462,10 @@ def get_connector_style(kind: ConnectorKind) -> NoteStyle:
     return NoteStyle.DEFAULT
 
 
+def is_guide_connector(base_kind: BaseConnectorKind) -> bool:
+    return ConnectorKind.GUIDE_NEUTRAL <= base_kind <= ConnectorKind.GUIDE_BLACK
+
+
 def is_fake_active_connector(kind: ConnectorKind, *, base_kind: BaseConnectorKind | None = None) -> bool:
     if base_kind is None:
         base_kind = get_connector_base_kind(kind)
@@ -710,13 +714,17 @@ def get_connector_quality_option(kind: ConnectorKind, *, base_kind: BaseConnecto
 
 
 class ConnectorRenderInfo(Record):
-    """Immutable sprite selection and integer depth inputs prepared after skin initialization."""
+    """Immutable skin, opacity, quality and depth settings for one connector."""
 
     base_kind: BaseConnectorKind
     normal_sprite: Sprite
     active_sprite: Sprite
     depth_layer: Layer
     normal_depth_order: int
+    alpha: float
+    quality: float
+    head_alpha_frac: float
+    tail_alpha_frac: float
 
 
 def get_connector_render_info(kind: ConnectorKind, layer: ConnectorLayer) -> ConnectorRenderInfo:
@@ -761,11 +769,37 @@ def get_connector_render_info(kind: ConnectorKind, layer: ConnectorLayer) -> Con
         active_sprite=active_sprite,
         depth_layer=Layer(0, 0),
         normal_depth_order=0,
+        alpha=get_connector_alpha_option(kind, base_kind=base_kind),
+        quality=get_connector_quality_option(kind, base_kind=base_kind),
+        head_alpha_frac=0.0,
+        tail_alpha_frac=1.0,
     )
     if base_kind != ConnectorKind.NONE:
         result.depth_layer = get_connector_depth_layer(base_kind, layer)
         result.normal_depth_order = get_connector_depth_order(base_kind)
     return result
+
+
+def prepare_note_connector(connector: Connector | WatchConnector):
+    head, tail = connector.head, connector.tail
+    segment_head, segment_tail = connector.segment_head, connector.segment_tail
+    connector.ease_over_elevation = head.beat == tail.beat
+    connector.time_attachment_slice = connector.ease_over_elevation and (
+        head.has_time_attachment or tail.has_time_attachment
+    )
+    connector.shared_stage_transform = (
+        not head.is_attached
+        and not tail.is_attached
+        and head.stage_ref.index == tail.stage_ref.index
+        and head.elevation == tail.elevation
+    )
+    connector.kind = segment_head.segment_kind
+    connector.render_info = get_connector_render_info(connector.kind, segment_head.segment_layer)
+    connector.ease_type = head.connector_ease
+    if is_guide_connector(connector.render_info.base_kind):
+        # The authored opacity domain is fixed, even on moving stages.
+        connector.render_info.head_alpha_frac = get_connector_alpha_frac(head, segment_head, segment_tail)
+        connector.render_info.tail_alpha_frac = get_connector_alpha_frac(tail, segment_head, segment_tail)
 
 
 def _unprojected_elevation(note: BaseNote | WatchBaseNote) -> float:
@@ -780,7 +814,7 @@ def draw_note_connector(connector: Connector | WatchConnector, visual_state: Con
     tail = connector.tail
     segment_head = connector.segment_head
     segment_tail = connector.segment_tail
-    if get_connector_alpha_option(connector.kind, base_kind=connector.render_info.base_kind) <= 0:
+    if connector.render_info.alpha <= 0:
         return
     shared_stage_transform = connector.shared_stage_transform
     tail_note_alpha = tail.visual_note_alpha
@@ -824,16 +858,9 @@ def draw_note_connector(connector: Connector | WatchConnector, visual_state: Con
     else:
         head_transform @= head.visual_stage_transform()
         head_mask @= head.visual_mask
-    head_alpha_frac = -1.0
-    tail_alpha_frac = -1.0
-    if segment_head.beat == segment_tail.beat:
-        head_alpha_frac = get_connector_alpha_frac(head, segment_head, segment_tail)
-        tail_alpha_frac = get_connector_alpha_frac(tail, segment_head, segment_tail)
     if head_passed:
         head_target_time = time()
         head_note_alpha = lerp(head_note_alpha, tail_note_alpha, head_frac)
-        if head_alpha_frac >= 0:
-            head_alpha_frac = lerp(head_alpha_frac, tail_alpha_frac, head_frac)
         if is_in_step_ease(connector.ease_type) or head_frac <= 0:
             head_lane = head.visual_lane
             head_size = head.size
@@ -875,8 +902,18 @@ def draw_note_connector(connector: Connector | WatchConnector, visual_state: Con
             prepare_connector_elevation(elevation_preparation, head, tail, current_layout_transform())
         return elevation_preparation
 
+    info = connector.render_info
+    if is_guide_connector(info.base_kind):
+        head_alpha_frac = info.head_alpha_frac
+        if head_passed:
+            if segment_head.beat == segment_tail.beat:
+                head_alpha_frac = lerp(head_alpha_frac, info.tail_alpha_frac, head_frac)
+            else:
+                head_alpha_frac = safe_unlerp_clamped(segment_head.target_time, segment_tail.target_time, time())
+        head_note_alpha *= lerp(segment_head.segment_alpha, segment_tail.segment_alpha, head_alpha_frac)
+        tail_note_alpha *= lerp(segment_head.segment_alpha, segment_tail.segment_alpha, info.tail_alpha_frac)
+
     draw_connector(
-        kind=connector.kind,
         render_info=connector.render_info,
         visual_state=visual_state,
         ease_type=connector.ease_type,
@@ -899,28 +936,22 @@ def draw_note_connector(connector: Connector | WatchConnector, visual_state: Con
         ),
         segment_head_target_time=segment_head.target_time,
         segment_head_lane=segment_head.lane,
-        segment_head_alpha=segment_head.segment_alpha,
-        segment_tail_target_time=segment_tail.target_time,
-        segment_tail_alpha=segment_tail.segment_alpha,
-        layer=segment_head.segment_layer,
         presentation=segment_head.segment_presentation,
         bypass_tail_target_time_check=segment_head.segment_through_judge_line,
         head_transform=head_transform,
         tail_transform=tail_transform,
         shared_transform=shared_stage_transform,
-        head_note_alpha=head_note_alpha,
-        tail_note_alpha=tail_note_alpha,
+        head_alpha=head_note_alpha,
+        tail_alpha=tail_note_alpha,
         head_mask=head_mask,
         tail_mask=tail_mask,
         ease_over_elevation=connector.ease_over_elevation,
         prepare_elevation=prepare_elevation,
-        head_alpha_frac=head_alpha_frac,
-        tail_alpha_frac=tail_alpha_frac,
     )
 
 
 def draw_connector(
-    kind: ConnectorKind,
+    render_info: ConnectorRenderInfo,
     visual_state: ConnectorVisualState,
     ease_type: EaseType,
     head_lane: float,
@@ -935,24 +966,17 @@ def draw_connector(
     tail_ease_frac: float,
     segment_head_target_time: float,
     segment_head_lane: float,
-    segment_head_alpha: float,
-    segment_tail_target_time: float,
-    segment_tail_alpha: float,
-    layer: ConnectorLayer,
     presentation: SegmentPresentation,
     bypass_tail_target_time_check: bool,
     head_transform: StageTransform | None,
     tail_transform: StageTransform | None,
-    head_note_alpha: float,
-    tail_note_alpha: float,
+    head_alpha: float,
+    tail_alpha: float,
     head_mask: VisualMask | None = None,
     tail_mask: VisualMask | None = None,
     shared_transform: bool = False,
     ease_over_elevation: bool = False,
     prepare_elevation: PrepareElevation | None = None,
-    head_alpha_frac: float = -1.0,
-    tail_alpha_frac: float = -1.0,
-    render_info: ConnectorRenderInfo | None = None,
     constant_elevation: bool = False,
 ):
     match presentation:
@@ -971,72 +995,19 @@ def draw_connector(
         case _:
             assert_never(presentation)
 
-    if Options.disable_fake_notes and is_fake_connector(kind):
-        return
-
-    if head_note_alpha <= 0 and tail_note_alpha <= 0:
-        return
-
-    if render_info is None:
-        if kind == ConnectorKind.NONE:
-            return
-        render_info = get_connector_render_info(kind, layer)
     base_kind = render_info.base_kind
-    normal_sprite = render_info.normal_sprite
-    active_sprite = render_info.active_sprite
-    if base_kind == ConnectorKind.NONE:
+    if Options.disable_fake_notes and is_fake_connector(base_kind):
         return
-
-    match base_kind:
-        case ConnectorKind.ACTIVE_NORMAL | ConnectorKind.ACTIVE_CRITICAL:
-            segment_head_alpha = 1.0
-            segment_tail_alpha = 1.0
-        case ConnectorKind.FAKE_ACTIVE_NORMAL | ConnectorKind.FAKE_ACTIVE_CRITICAL:
-            segment_head_alpha = 1.0
-            segment_tail_alpha = 1.0
-            if visual_state == ConnectorVisualState.INACTIVE:
-                visual_state = ConnectorVisualState.ACTIVE
-        case (
-            ConnectorKind.GUIDE_NEUTRAL
-            | ConnectorKind.GUIDE_RED
-            | ConnectorKind.GUIDE_GREEN
-            | ConnectorKind.GUIDE_BLUE
-            | ConnectorKind.GUIDE_YELLOW
-            | ConnectorKind.GUIDE_PURPLE
-            | ConnectorKind.GUIDE_CYAN
-            | ConnectorKind.GUIDE_BLACK
-        ):
-            visual_state = ConnectorVisualState.WAITING
-        case ConnectorKind.FAKE_DAMAGE:
-            segment_head_alpha = 1.0
-            segment_tail_alpha = 1.0
-            visual_state = ConnectorVisualState.WAITING
-        case ConnectorKind.DAMAGE:
-            segment_head_alpha = 1.0
-            segment_tail_alpha = 1.0
-        case _:
-            assert_never(base_kind)
-
-    if head_alpha_frac < 0:
-        head_alpha_frac = safe_unlerp_clamped(segment_head_target_time, segment_tail_target_time, head_target_time)
-    if tail_alpha_frac < 0:
-        tail_alpha_frac = safe_unlerp_clamped(segment_head_target_time, segment_tail_target_time, tail_target_time)
-    head_alpha = (
-        lerp(
-            segment_head_alpha,
-            segment_tail_alpha,
-            head_alpha_frac,
-        )
-        * head_note_alpha
-    )
-    tail_alpha = (
-        lerp(
-            segment_head_alpha,
-            segment_tail_alpha,
-            tail_alpha_frac,
-        )
-        * tail_note_alpha
-    )
+    if base_kind == ConnectorKind.NONE or (head_alpha <= 0 and tail_alpha <= 0):
+        return
+    active_sprite = render_info.active_sprite
+    if is_guide_connector(base_kind) or base_kind == ConnectorKind.FAKE_DAMAGE:
+        visual_state = ConnectorVisualState.WAITING
+    elif visual_state == ConnectorVisualState.INACTIVE and base_kind in (
+        ConnectorKind.FAKE_ACTIVE_NORMAL,
+        ConnectorKind.FAKE_ACTIVE_CRITICAL,
+    ):
+        visual_state = ConnectorVisualState.ACTIVE
 
     if time() >= tail_target_time and not bypass_tail_target_time_check:
         return
@@ -1086,12 +1057,9 @@ def draw_connector(
                         0.0,
                     )
                 draw_connector_default(
-                    kind=kind,
-                    base_kind=render_info.base_kind,
+                    render_info=render_info,
                     visual_state=visual_state,
                     ease_type=piece_ease_type,
-                    normal_sprite=normal_sprite,
-                    active_sprite=active_sprite,
                     z_normal=z_normal,
                     z_active=z_active,
                     head_lane=head_lane,
@@ -1137,11 +1105,8 @@ def draw_connector(
                 z_normal.z2 += elevation
                 z_active.z2 += elevation
             draw_connector_full_screen(
-                kind=kind,
-                base_kind=render_info.base_kind,
+                render_info=render_info,
                 visual_state=visual_state,
-                normal_sprite=normal_sprite,
-                active_sprite=active_sprite,
                 z_normal=z_normal,
                 z_active=z_active,
                 head_target_time=head_target_time,
@@ -1733,16 +1698,28 @@ def _ease_derivative_bounds() -> Array:
 CURVE_DERIVATIVE_BOUNDS = _ease_derivative_bounds()
 
 
-def ease_derivative_bound(ease_type: EaseType, order: int, start: float, end: float) -> float:
-    first = cast(int, clamp(floor(start * CURVE_BINS), 0, CURVE_BINS - 1))
-    last = cast(int, clamp(ceil(end * CURVE_BINS) - 1, first, CURVE_BINS - 1))
-    run = 1
-    offset = 0
-    while run * 2 <= last - first + 1:
-        offset += CURVE_BINS - run + 1
-        run *= 2
-    base = (ease_type * 2 + order - 1) * CURVE_TABLE_SIZE + offset
-    return max(CURVE_DERIVATIVE_BOUNDS[base + first], CURVE_DERIVATIVE_BOUNDS[base + last - run + 1])
+def ease_derivative_bounds(ease_type: EaseType, start: float, end: float) -> tuple[float, float]:
+    """Look up slope and curvature on the same interval of the easing curve."""
+    base = ease_type * 2 * CURVE_TABLE_SIZE
+    if start == 0.0 and end == 1.0:
+        # The final entry in each table covers all bins.
+        slope = CURVE_DERIVATIVE_BOUNDS[base + CURVE_TABLE_SIZE - 1]
+        curvature = CURVE_DERIVATIVE_BOUNDS[base + 2 * CURVE_TABLE_SIZE - 1]
+    else:
+        first = cast(int, clamp(floor(start * CURVE_BINS), 0, CURVE_BINS - 1))
+        last = cast(int, clamp(ceil(end * CURVE_BINS) - 1, first, CURVE_BINS - 1))
+        run = 1
+        offset = 0
+        while run * 2 <= last - first + 1:
+            offset += CURVE_BINS - run + 1
+            run *= 2
+        left = base + offset + first
+        right = base + offset + last - run + 1
+        slope = max(CURVE_DERIVATIVE_BOUNDS[left], CURVE_DERIVATIVE_BOUNDS[right])
+        curvature = max(
+            CURVE_DERIVATIVE_BOUNDS[left + CURVE_TABLE_SIZE], CURVE_DERIVATIVE_BOUNDS[right + CURVE_TABLE_SIZE]
+        )
+    return slope, curvature
 
 
 def connector_curve_detail(
@@ -1772,9 +1749,8 @@ def connector_curve_detail(
     lane_change = max(abs(left_change), abs(right_change)) / abs(tail_eased - head_eased)
     approach_rate = abs(log(end_width / start_width))
     width = max(start_width, end_width) * DynamicLayout.w_scale
-    bend = span * ease_derivative_bound(ease_type, 2, start, end) + approach_rate * ease_derivative_bound(
-        ease_type, 1, start, end
-    )
+    slope, curvature = ease_derivative_bounds(ease_type, start, end)
+    bend = span * curvature + approach_rate * slope
     return sqrt(width * lane_change * span * bend / (8 * CONNECTOR_CURVE_ERROR))
 
 
@@ -2219,11 +2195,9 @@ def draw_straight_connector(
 
 
 def draw_connector_default(
-    kind: ConnectorKind,
+    render_info: ConnectorRenderInfo,
     visual_state: ConnectorVisualState,
     ease_type: EaseType,
-    normal_sprite: Sprite,
-    active_sprite: Sprite,
     z_normal: ZIndexes,
     z_active: ZIndexes,
     head_lane: float,
@@ -2249,8 +2223,9 @@ def draw_connector_default(
     constant_elevation: bool = False,
     elevation_start_frac: float = 0.0,
     elevation_end_frac: float = 1.0,
-    base_kind: BaseConnectorKind | None = None,
 ):
+    normal_sprite = render_info.normal_sprite
+    active_sprite = render_info.active_sprite
     start_visual_progress = clamp(head_visual_progress, DynamicLayout.progress_start, DynamicLayout.progress_cutoff)
     end_visual_progress = clamp(tail_visual_progress, DynamicLayout.progress_start, DynamicLayout.progress_cutoff)
     elevation_dynamic = ease_over_elevation and not shared_transform
@@ -2288,7 +2263,7 @@ def draw_connector_default(
         return
     start_alpha = lerp(head_alpha, tail_alpha, start_frac)
     end_alpha = lerp(head_alpha, tail_alpha, end_frac)
-    alpha_option = get_connector_alpha_option(kind, base_kind=base_kind)
+    alpha_option = render_info.alpha
     if alpha_option <= 0 or max(start_alpha, end_alpha) <= 0:
         return
     if not elevation_dynamic and connector_is_off_screen(
@@ -2327,7 +2302,7 @@ def draw_connector_default(
     alpha_range = abs(end_alpha - start_alpha) * alpha_option
     if min(start_alpha, end_alpha) * alpha_option >= 1:
         alpha_range = 0.0
-    quality = get_connector_quality_option(kind, base_kind=base_kind)
+    quality = render_info.quality
     circular_fracs = alloc(VarArray[float, Dim[128]])
     circular_fracs.clear()
     minimum_detail = 0.0
@@ -2661,23 +2636,22 @@ def draw_connector_default(
 
 
 def draw_connector_full_screen(
-    kind: ConnectorKind,
+    render_info: ConnectorRenderInfo,
     visual_state: ConnectorVisualState,
-    normal_sprite: Sprite,
-    active_sprite: Sprite,
     z_normal: ZIndexes,
     z_active: ZIndexes,
     head_target_time: float,
     head_alpha: float,
     tail_target_time: float,
     tail_alpha: float,
-    base_kind: BaseConnectorKind | None = None,
 ):
     judge_frac = safe_unlerp_clamped(head_target_time, tail_target_time, time())
     judge_alpha = lerp(head_alpha, tail_alpha, judge_frac)
-    base_a = clamp(get_alpha(time()) * judge_alpha * get_connector_alpha_option(kind, base_kind=base_kind), 0, 1)
+    base_a = clamp(get_alpha(time()) * judge_alpha * render_info.alpha, 0, 1)
     if base_a > 0:
-        draw_connector_quad(screen(), visual_state, normal_sprite, active_sprite, z_normal, z_active, base_a)
+        draw_connector_quad(
+            screen(), visual_state, render_info.normal_sprite, render_info.active_sprite, z_normal, z_active, base_a
+        )
 
 
 def draw_connector_quad(
