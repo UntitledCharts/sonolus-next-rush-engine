@@ -59,6 +59,7 @@ from sekai.lib.note import (
     hitbox_draw_start,
     map_note_kind,
     mirror_flick_direction,
+    note_lane_distance,
     play_note_hit_effects,
     prepare_note_attachment,
     prepare_note_timescale,
@@ -153,6 +154,7 @@ class BaseNote(PlayArchetype):
 
     should_play_hit_effects: bool = entity_memory()
     sprite_set: NoteSpriteSet = entity_memory()
+    lane_distance: float = entity_memory()
 
     hitbox: Hitbox = shared_memory()
 
@@ -241,6 +243,8 @@ class BaseNote(PlayArchetype):
         if self.kind != NoteKind.ANCHOR:
             register_note_group_window(self, start_time, end_time)
             self.sprite_set = get_note_sprite_set(self.kind, self.direction, self.style)
+            if not self.is_scored:
+                self.lane_distance = note_lane_distance(self)
         # A hidden note can still be an endpoint of a visible connector.
         self.spawn_eligibility_time = min(natural_start_time, start_time)
         self.scheduled_spawn_time = start_time

@@ -5,6 +5,8 @@ from typing import TYPE_CHECKING
 from sonolus.script.interval import lerp
 
 from sekai.lib.layout import (
+    NOTE_BODY_HEIGHT_BOUND,
+    DynamicLayout,
     ElevationProjectionPreparation,
     ElevationTransformPreparation,
     LayoutTransform,
@@ -17,6 +19,7 @@ from sekai.lib.layout import (
     blend_stage_transform_over_elevation,
     compute_stage_transform,
     current_layout_transform,
+    current_stage_tilt,
     identity_stage_transform,
 )
 from sekai.lib.stage import (
@@ -29,6 +32,41 @@ from sekai.lib.stage import (
 if TYPE_CHECKING:
     from sekai.play.note import BaseNote
     from sekai.watch.note import WatchBaseNote
+
+
+def fixed_lane_distance(note: BaseNote | WatchBaseNote, rel_lane: float, radius: float) -> float:
+    """Nearest lane to the camera pivot on a flat stage. Negative disables culling."""
+    # Without translation, masking or elevation the span can only rotate about the pivot.
+    if note.stage_ref.index <= 0:
+        return -1
+    stage = note.stage_ref.get()
+    plan, props = stage.sampling_plan, stage.props
+    if (
+        plan.pivot_dynamic
+        or plan.mask_dynamic
+        or plan.transform_dynamic
+        or props.mask_notes
+        or not props.uses_camera_pivot(note.elevation, tilt=0.0)
+        or props.x_lane_translate != 0
+        or props.y_lane_translate != 0
+        or props.center_weight != 0
+    ):
+        return -1
+    return max(0.0, abs(props.pivot_lane + rel_lane) - radius)
+
+
+def outside_flat_view(lane_distance: float, start_progress: float, end_progress: float | None = None) -> bool:
+    """Compare the nearest point of a note or ribbon with the viewport radius, in lanes."""
+    if lane_distance < 0 or current_stage_tilt() != 0:
+        return False
+    if end_progress is None:
+        # On a flat stage the body is one lane tall before the skin transform.
+        height = max(0.0, abs(start_progress - 1) * DynamicLayout.flat_progress_scale - NOTE_BODY_HEIGHT_BOUND / 2)
+    else:
+        # A ribbon crossing the judgment line has zero vertical distance to it.
+        distance = max(0.0, min(start_progress, end_progress) - 1, 1 - max(start_progress, end_progress))
+        height = distance * DynamicLayout.flat_progress_scale
+    return lane_distance * lane_distance + height * height > DynamicLayout.flat_view_radius**2
 
 
 def share_stage_transform(left: BaseNote | WatchBaseNote, right: BaseNote | WatchBaseNote) -> bool:

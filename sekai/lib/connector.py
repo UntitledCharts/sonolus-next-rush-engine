@@ -62,7 +62,14 @@ from sekai.lib.layout import (
     tilt_width_factor,
     transformed_vec_at,
 )
-from sekai.lib.note_geometry import input_geometry, prepare_connector_elevation, share_stage_transform, share_trajectory
+from sekai.lib.note_geometry import (
+    fixed_lane_distance,
+    input_geometry,
+    outside_flat_view,
+    prepare_connector_elevation,
+    share_stage_transform,
+    share_trajectory,
+)
 from sekai.lib.note_style import NoteStyle
 from sekai.lib.options import Options
 from sekai.lib.particle import ActiveParticles, get_styled_connector_particles
@@ -986,6 +993,8 @@ def draw_note_connector(connector: Connector | WatchConnector, visual_state: Con
             return
         tail_transform @= identity_stage_transform()
     else:
+        if outside_flat_view(connector.lane_distance, head_visual_progress, tail_visual_progress):
+            return
         tail_transform @= tail.visual_stage_transform()
         if (
             connector.band_radius > 0
@@ -1687,6 +1696,7 @@ def prepare_connector_band(connector: Connector | WatchConnector):
     # On a shared stage, the lane bounds move with the pivot. A monotone
     # ribbon stays within them even after the head passes or an end is clipped.
     connector.band_radius = 0.0
+    connector.lane_distance = -1.0
     if (
         connector.shared_stage_transform
         and not connector.identity_stage
@@ -1703,6 +1713,7 @@ def prepare_connector_band(connector: Connector | WatchConnector):
         connector.band_radius = abs(head.rel_lane - tail.rel_lane) / 2 + 2 * max(
             head.size, tail.size, CONNECTOR_ZERO_SIZE_FALLBACK
         )
+        connector.lane_distance = fixed_lane_distance(head, connector.band_rel_lane, connector.band_radius)
 
 
 def connector_band_off_screen(

@@ -75,6 +75,7 @@ class WatchConnector(WatchArchetype):
     identity_stage: bool = entity_data()
     band_rel_lane: float = entity_data()
     band_radius: float = entity_data()
+    lane_distance: float = entity_memory()
     scheduled_spawn_time: float = entity_data()
     end_time: float = entity_data()
     visual_active_interval: Interval = entity_data()

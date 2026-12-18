@@ -24,6 +24,8 @@ LANE_T = 47 / 850
 LANE_B = 1176 / 850
 
 NOTE_H = 75 / 850 / 2
+# The project skins stretch the body to 2.325 times its height.
+NOTE_BODY_HEIGHT_BOUND = 2.5
 NOTE_EDGE_W = 0.25
 NOTE_SLIM_EDGE_W = 0.125
 
@@ -122,6 +124,8 @@ class DynamicLayout:
     camera_cos: float
     camera_sin: float
     screen_y_extent: float
+    flat_view_radius: float
+    flat_progress_scale: float
     rotation_pivot: Vec2
     center_lift: float
     stage_tilt: float
@@ -1072,6 +1076,14 @@ def refresh_layout():
     DynamicLayout.screen_y_extent = abs(DynamicLayout.camera_cos) + aspect_ratio() * abs(DynamicLayout.camera_sin)
     current = current_layout_transform()
     DynamicLayout.rotation_pivot @= stage_rotation_pivot(current)
+    DynamicLayout.flat_view_radius = inf
+    if tilt == 0:
+        # Bound every rotation of a flat lane around the camera pivot.
+        pivot = DynamicLayout.rotation_pivot
+        radius = ((aspect_ratio() + abs(pivot.x)) ** 2 + (1 + abs(pivot.y)) ** 2) ** 0.5
+        lane_width = STAGE_WIDTH_MID * DynamicLayout.w_scale
+        DynamicLayout.flat_view_radius = (radius + 0.01) / lane_width
+        DynamicLayout.flat_progress_scale = abs((1 - Layout.spawn_depth) * DynamicLayout.h_scale) / lane_width
     DynamicLayout.center_lift = centered_judge_line_lift(current)
     DynamicLayout.scaled_note_h = DynamicLayout.note_h * DynamicLayout.h_scale
 
@@ -1504,19 +1516,21 @@ def layout_fallback_judge_line() -> Quad:
 
 
 def note_body_is_offscreen(lane: float, size: float, travel: float, transform: StageScreenTransform) -> bool:
-    # The project skins stretch the height by 2.325 and extend each tip by 1.58 edge widths.
+    # The project skins extend each tip by up to 1.58 edge widths.
     tilt = current_stage_tilt()
     if transform.is_static_identity():
-        half_y = 2.5 * abs(lerp(1.0, travel, tilt)) * abs(DynamicLayout.scaled_note_h)
+        half_y = NOTE_BODY_HEIGHT_BOUND * abs(lerp(1.0, travel, tilt)) * abs(DynamicLayout.scaled_note_h)
         return abs(travel * DynamicLayout.h_scale + DynamicLayout.t) > DynamicLayout.screen_y_extent + half_y
 
     # After camera rotation the sum of the half-extents bounds either coordinate.
     half_width = max(0.0, size - Options.note_margin) + 2 * NOTE_EDGE_W
     if tilt == 0:
-        radius = half_width * STAGE_WIDTH_MID * DynamicLayout.w_scale + 2.5 * abs(DynamicLayout.scaled_note_h)
+        radius = half_width * STAGE_WIDTH_MID * DynamicLayout.w_scale + NOTE_BODY_HEIGHT_BOUND * abs(
+            DynamicLayout.scaled_note_h
+        )
     else:
         # Allow for the change in perspective across the body before either rotation.
-        height_scale = 2.5 * abs(lerp(1.0, travel, tilt))
+        height_scale = NOTE_BODY_HEIGHT_BOUND * abs(lerp(1.0, travel, tilt))
         half_y = height_scale * abs(DynamicLayout.scaled_note_h)
         width_change = height_scale * DynamicLayout.note_h * tilt
         half_x = half_width * abs(tilt_width_factor(travel)) + (abs(lane) + half_width) * width_change

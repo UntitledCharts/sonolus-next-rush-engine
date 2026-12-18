@@ -48,6 +48,7 @@ from sekai.lib.effect import EMPTY_EFFECT, SFX_DISTANCE, Effects, first_availabl
 from sekai.lib.layer import Layer, ZIndexes, get_z, get_z_alt, layers
 from sekai.lib.layout import (
     IDENTITY_STAGE_SCREEN_TRANSFORM,
+    NOTE_EDGE_W,
     DynamicLayout,
     FlickDirection,
     Hitbox,
@@ -76,7 +77,7 @@ from sekai.lib.layout import (
     transformed_vec_at,
 )
 from sekai.lib.level_config import LevelConfig
-from sekai.lib.note_geometry import visual_screen_transform
+from sekai.lib.note_geometry import fixed_lane_distance, outside_flat_view, visual_screen_transform
 from sekai.lib.note_style import NoteStyle, NoteVisualFamily
 from sekai.lib.options import Options, ScoreMode, VibrateMode
 from sekai.lib.particle import (
@@ -425,6 +426,14 @@ def prepare_note_attachment(note: BaseNote | WatchBaseNote):
     note.size = size
 
 
+def note_lane_distance(note: BaseNote | WatchBaseNote) -> float:
+    # Only the three-slice body is known to fit this lane span.
+    sprites = note.sprite_set
+    if note.is_attached or sprites.body.left.id < 0 or sprites.arrow.up[0].id >= 0 or sprites.tick.id >= 0:
+        return -1
+    return fixed_lane_distance(note, note.rel_lane, note.size + 2 * NOTE_EDGE_W)
+
+
 def draw_visual_note(note: BaseNote | WatchBaseNote):
     if not is_visible_note_kind(note.kind):
         return
@@ -436,14 +445,19 @@ def draw_visual_note(note: BaseNote | WatchBaseNote):
         return
     if Options.disable_fake_notes and not note.is_scored:
         return
+    if not note.is_scored and note.lane_distance > DynamicLayout.flat_view_radius:
+        return
     note_alpha = note.visual_note_alpha
     if note_alpha <= 0:
         return
-    render_lane, render_size = note.visual_extents
-    if render_size <= 0:
-        return
     visual_progress = note_visual_progress(note, note.trajectory_first, note.trajectory_second, time())
     if not DynamicLayout.progress_start <= visual_progress <= DynamicLayout.progress_cutoff:
+        return
+
+    if not note.is_scored and outside_flat_view(note.lane_distance, visual_progress):
+        return
+    render_lane, render_size = note.visual_extents
+    if render_size <= 0:
         return
 
     def draw(transform: StageScreenTransform):

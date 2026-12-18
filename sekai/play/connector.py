@@ -76,6 +76,7 @@ class Connector(PlayArchetype):
     identity_stage: bool = entity_data()
     band_rel_lane: float = entity_data()
     band_radius: float = entity_data()
+    lane_distance: float = entity_memory()
     start_time: float = entity_data()
     scheduled_spawn_time: float = entity_data()
     end_time: float = entity_data()

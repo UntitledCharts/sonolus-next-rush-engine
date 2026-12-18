@@ -349,12 +349,12 @@ class StageSharedProps(Record):
     rotation_center_x_offset: float
     rotation_center_y_offset: float
 
-    def uses_camera_pivot(self, elevation_offset: float) -> bool:
+    def uses_camera_pivot(self, elevation_offset: float, *, tilt: float | None = None) -> bool:
         if self.elevation + elevation_offset != 0:
             return False
         # With no tilt the default rotation center on lane zero is the camera pivot.
         return self.rotate == 0 or (
-            current_stage_tilt() == 0
+            (current_stage_tilt() if tilt is None else tilt) == 0
             and self.lane == 0
             and self.rotation_center.start == StageRotationCenter.MASK_CENTER
             and self.rotation_center.end == StageRotationCenter.MASK_CENTER
