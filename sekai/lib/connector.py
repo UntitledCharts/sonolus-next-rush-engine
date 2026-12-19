@@ -798,6 +798,7 @@ def connector_outside_view(
     tail_visual_progress: float,
     head_target_time: float,
     tail_target_time: float,
+    shared_transform: bool = False,
 ) -> bool:
     """Whether draw_connector draws nothing for a connector because it is outside the visible span.
 
@@ -806,6 +807,8 @@ def connector_outside_view(
     """
     match presentation:
         case SegmentPresentation.DEFAULT:
+            if shared_transform and head_visual_progress == tail_visual_progress:
+                return True
             return (
                 head_visual_progress < DynamicLayout.progress_start
                 and tail_visual_progress < DynamicLayout.progress_start
@@ -858,37 +861,34 @@ def draw_connector(
     animation_start_time: float | None = None,
     screen_transform: ConnectorScreenTransform | None = None,
     unattached_endpoints: bool = False,
+    visibility_checked: bool = False,
 ):
     if animation_start_time is None:
         animation_start_time = segment_head_target_time
     elevation_dynamic = ease_over_elevation and not shared_transform
-    match presentation:
-        case SegmentPresentation.DEFAULT:
-            if (
-                (
-                    head_visual_progress < DynamicLayout.progress_start
-                    and tail_visual_progress < DynamicLayout.progress_start
-                )
-                or (
-                    head_visual_progress > DynamicLayout.progress_cutoff
-                    and tail_visual_progress > DynamicLayout.progress_cutoff
-                )
-                or (
-                    head_visual_progress == tail_visual_progress
-                    and not elevation_dynamic
-                    and (shared_transform or head_transform == tail_transform)
-                )
-            ):
-                return
-        case SegmentPresentation.FULL_SCREEN:
-            if head_target_time == tail_target_time or not (
-                min(head_target_time, tail_target_time) <= time() <= max(head_target_time, tail_target_time)
-            ):
-                return
-        case _:
-            assert_never(presentation)
-
-    if head_note_alpha <= 0 and tail_note_alpha <= 0:
+    # Play and Watch already rejected invisible spans before resolving either transform.
+    # Other callers (including Tutorial) still need those checks.
+    if not visibility_checked:
+        if time() >= tail_target_time and not bypass_tail_target_time_check:
+            return
+        if head_note_alpha <= 0 and tail_note_alpha <= 0:
+            return
+        if connector_outside_view(
+            presentation,
+            head_visual_progress,
+            tail_visual_progress,
+            head_target_time,
+            tail_target_time,
+            shared_transform,
+        ):
+            return
+    if (
+        presentation == SegmentPresentation.DEFAULT
+        and head_visual_progress == tail_visual_progress
+        and not shared_transform
+        and not elevation_dynamic
+        and head_transform == tail_transform
+    ):
         return
 
     if render_info is None:
@@ -962,9 +962,6 @@ def draw_connector(
         * tail_note_alpha
     )
 
-    if time() >= tail_target_time and not bypass_tail_target_time_check:
-        return
-
     z_normal = +render_info.z_normal
     z_normal.z3 -= time()
     z_active = +ZIndexes
@@ -1001,6 +998,10 @@ def draw_connector(
                 bar = Quad(
                     bl=start.apply(quad.bl), br=start.apply(quad.br), tl=end.apply(quad.tl), tr=end.apply(quad.tr)
                 )
+                # Only this affine path guarantees coincident edges throughout the span.
+                # Exact comparison preserves even subpixel gradients.
+                if bar.bl == bar.tl and bar.br == bar.tr:
+                    return
                 if quad_touches_screen(bar, 0.0):
                     z_normal.z2 += start.elevation
                     z_active.z2 += start.elevation
@@ -2277,6 +2278,8 @@ def draw_connector_default(
         )
         if transforms_equal and start_visual_progress == end_visual_progress:
             return
+        if connector_is_off_screen(start_travel, end_travel, head_transform, tail_transform):
+            return
     start_frac = safe_unlerp_clamped(head_visual_progress, tail_visual_progress, start_visual_progress, 0.0)
     end_frac = safe_unlerp_clamped(head_visual_progress, tail_visual_progress, end_visual_progress, 1.0)
     start_ease_frac = lerp(head_ease_frac, tail_ease_frac, start_frac)
@@ -2303,13 +2306,6 @@ def draw_connector_default(
     if alpha_option is None:
         alpha_option = get_connector_alpha_option(kind, base_kind=base_kind)
     if alpha_option <= 0 or max(start_alpha, end_alpha) <= 0:
-        return
-    if not elevation_dynamic and connector_is_off_screen(
-        start_travel,
-        end_travel,
-        head_transform,
-        tail_transform,
-    ):
         return
     mask_enabled = False
     same_mask_stage = False
@@ -2684,8 +2680,11 @@ def draw_connector_default(
             last_elevation_frac = next_elevation_frac
 
 
-def get_cross_fate_opacities(a, t, period):
-    mix = (1 - cos(2 * pi * t / period)) / 2
+def connector_animation_mix(animation_start_time: float) -> float:
+    return (1 - cos(2 * pi * (time() - animation_start_time) / 0.5)) / 2
+
+
+def connector_opacities(a: float, mix: float) -> tuple[float, float]:
     normal = a * (1 - mix)
     active = a * mix / (1 - normal * CONNECTOR_TEXTURE_ALPHA)
     return normal, active
@@ -2736,6 +2735,13 @@ def draw_straight_guide(
         while count < detail and count < 128:
             count *= 2
     opacity = get_alpha(target_time) * style.alpha
+    if opacity <= 0:
+        return
+    # Every slice uses the same sprites and animation phase. Only alpha varies.
+    animate = (
+        visual_state == ConnectorVisualState.ACTIVE and style.active_sprite.is_available and Options.connector_animation
+    )
+    mix = connector_animation_mix(animation_start_time) if animate else 0.0
     left = +bar.bl
     right = +bar.br
     alpha = head_alpha
@@ -2746,16 +2752,13 @@ def draw_straight_guide(
         next_alpha = lerp(head_alpha, tail_alpha, frac)
         a = clamp((alpha + next_alpha) / 2 * opacity, 0, 1)
         if a > 0:
-            draw_connector_quad(
-                Quad(bl=left, br=right, tl=next_left, tr=next_right),
-                visual_state,
-                style.normal_sprite,
-                style.active_sprite,
-                z_normal,
-                z_active,
-                a,
-                animation_start_time,
-            )
+            layout = Quad(bl=left, br=right, tl=next_left, tr=next_right)
+            if animate:
+                normal_alpha, active_alpha = connector_opacities(a, mix)
+                style.normal_sprite.draw(layout, z=z_normal.tuple, a=normal_alpha)
+                style.active_sprite.draw(layout, z=z_active.tuple, a=active_alpha)
+            else:
+                style.normal_sprite.draw(layout, z=z_normal.tuple, a=a)
         left @= next_left
         right @= next_right
         alpha = next_alpha
@@ -2773,7 +2776,7 @@ def draw_connector_quad(
 ):
     if visual_state == ConnectorVisualState.ACTIVE and active_sprite.is_available:
         if Options.connector_animation:
-            normal_alpha, active_alpha = get_cross_fate_opacities(base_a, time() - animation_start_time, 0.5)
+            normal_alpha, active_alpha = connector_opacities(base_a, connector_animation_mix(animation_start_time))
             normal_sprite.draw(layout, z=z_normal.tuple, a=normal_alpha)
             active_sprite.draw(layout, z=z_active.tuple, a=active_alpha)
         else:

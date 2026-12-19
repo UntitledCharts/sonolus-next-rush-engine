@@ -80,7 +80,7 @@ def render_probe(probe, renderer, style=None):
         if probe.geometry == 4:
             tail.projection.a12 = 0.2
             tail.projection.elevation = 2
-    bar = probe.geometry in {5, 6, 7, 8}
+    bar = probe.geometry in {5, 6, 7, 8, 9, 10}
     if bar:
         head.projection.elevation = 5.375
         head.projection.a12 = 0.6
@@ -88,6 +88,10 @@ def render_probe(probe, renderer, style=None):
         tail.ty = -0.24
         if probe.geometry == 7:
             tail.sr = 0.75
+        elif probe.geometry == 9:
+            tail.ty = 0
+        elif probe.geometry == 10:
+            tail.ty = -1e-6
     mask = VisualMask(-2, 2, probe.geometry in {3, 8}, 1)
 
     def elevation_transform(interp_frac, elevation_frac):
@@ -294,14 +298,14 @@ class ConnectorRenderStyleTests(unittest.TestCase):
             duration=0,
         )
 
-        def render(geometry, alpha, quality):
+        def render(geometry, alpha, quality, now: float = 9, animation=True):
             runner, node = prepare_probe(
                 self.compiled,
                 1,
                 values | {"geometry": geometry},
-                options={"guide_alpha": alpha, "guide_quality": quality},
+                options={"guide_alpha": alpha, "guide_quality": quality, "connector_animation": animation},
             )
-            runner.set(PlayBlock.RuntimeUpdate, 0, 9)
+            runner.set(PlayBlock.RuntimeUpdate, 0, now)
             runner.ops = 0
             runner.run(node)
             return runner
@@ -320,6 +324,20 @@ class ConnectorRenderStyleTests(unittest.TestCase):
         assert fast.draws[0][11:] == generic.draws[0][11:]
         assert render(7, 0.6, 1).draws != fast.draws
         assert not render(8, 0.6, 1).draws
+        # Coincident edges have no area. Even a subpixel separation must keep every slice.
+        collapsed = render(9, 0.6, 1)
+        assert not collapsed.draws
+        assert collapsed.ops * 2 < fast.ops
+        assert len(render(10, 0.6, 1).draws) == 32
+        # Halfway through the fade, each slice uses the same mix but its own opacity.
+        animated = render(5, 0.6, 1, now=10.375)
+        assert len(animated.draws) == 64
+        for i, row in enumerate(fast.draws):
+            normal, active = animated.draws[2 * i : 2 * i + 2]
+            assert normal[1:9] == active[1:9] == row[1:9]
+            assert isclose(normal[10], row[10] / 2)
+            assert isclose(active[10], row[10] / 2 / (1 - normal[10] * 0.8))
+        assert [q[10] for q in render(5, 0.6, 1, now=10.375, animation=False).draws] == [q[10] for q in fast.draws]
 
     def test_cached_style_reduces_render_work(self):
         values = default_probe_values(state=ConnectorVisualState.ACTIVE)
