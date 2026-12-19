@@ -639,15 +639,16 @@ class SlideManager(PlayArchetype):
 
     @callback(order=2)
     def update_sequential(self):
-        if self.effect_pool_slot < 0:
+        if self.tail_finished or (Options.auto_sfx and time() >= self.cleanup_time):
+            release_hold_particles(self.effect_pool_slot, self.active_head.index)
+            self.effect_pool_slot = 0
+        # Managers spawn during approach. Reserve only at the head and retry a full pool.
+        elif self.effect_pool_slot <= 0 and self.active_head.target_time <= time() < self.cleanup_time:
             self.effect_pool_slot = reserve_hold_particles(
                 self.active_head.index,
                 get_connector_sfx_kind(self.active_head.segment_kind) == ConnectorKind.ACTIVE_CRITICAL,
                 self.cleanup_time + note.JUDGMENT_LAST_TIME + delta_time(),
             )
-        if self.tail_finished or (Options.auto_sfx and time() >= self.cleanup_time):
-            release_hold_particles(self.effect_pool_slot, self.active_head.index)
-            self.effect_pool_slot = 0
         if len(input_manager.processed_touches()) == 0:
             self.update_hold_state()
 
