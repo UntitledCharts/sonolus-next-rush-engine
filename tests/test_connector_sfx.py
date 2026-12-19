@@ -50,6 +50,7 @@ class Hold:
             target_time=5, is_scored=True, is_despawned=False, pending_despawn=False, connector_ease=EaseType.LINEAR
         )
         self.effect_pool_slot = 1
+        self.cleanup_time = 5
         self.sfx_active = False
         self.write_sfx_times = Mock()
 
@@ -87,6 +88,20 @@ class ConnectorChannelOwnershipTests(unittest.TestCase):
         hold.update_sequential()
         if held:
             hold.touch()
+
+    def test_approaching_holds_leave_pairs_for_simultaneous_hits_and_retry(self):
+        holds = [Hold(i) for i in range(11)]
+        for hold in holds:
+            hold.effect_pool_slot = -1
+            self.step(hold, 0.5, False)
+            assert hold.effect_pool_slot == -1
+        for hold in holds:
+            self.step(hold, 1, True, head_hit=True)
+        assert [h.effect_pool_slot for h in holds] == [*range(1, 11), 0]
+        holds[0].active_tail.is_despawned = True
+        self.step(holds[0], 2, False)
+        self.step(holds[-1], 2, True)
+        assert holds[-1].effect_pool_slot == 1
 
     def test_replaced_hold_release_cannot_stop_the_new_owner(self):
         a, b = Hold(1), Hold(2)
