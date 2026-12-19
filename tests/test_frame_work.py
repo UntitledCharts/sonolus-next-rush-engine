@@ -130,6 +130,17 @@ class FrameWorkTests(unittest.TestCase):
         obj.draw_hitbox.assert_called_once()
         obj.draw_fake_damage_head.assert_called_once()
 
+        # A shared transform at equal progress collapses before either transform is read.
+        obj.shared_stage_transform = True
+        with (
+            patch.object(connector, "time", return_value=0),
+            patch.object(connector, "offset_adjusted_time", return_value=0),
+            patch.object(connector, "note_visual_progress", return_value=0.5),
+        ):
+            connector.Connector.update_parallel(obj)
+        assert obj.draw_fake_damage_head.call_count == 2
+        endpoint.visual_stage_transform.assert_not_called()
+
     def test_input_history_handles_idle_held_and_reused_touches(self):
         state = input_manager.InputState
         with patch.object(input_manager, "processed_touches", side_effect=AssertionError("idle")):

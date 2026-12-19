@@ -1,7 +1,7 @@
 from collections.abc import Iterable
 from enum import IntEnum, auto
 from math import ceil, floor
-from typing import Literal, TypeIs, assert_never, cast
+from typing import Any, Literal, TypeIs, assert_never, cast
 
 from sonolus.script.archetype import EntityRef, HapticType, PlayArchetype, WatchArchetype, get_archetype_by_name
 from sonolus.script.array import Dim
@@ -414,6 +414,16 @@ def get_attach_params(
     lane = lerp(head_lane, tail_lane, eased_frac)
     size = max(0.0, lerp(head_size, tail_size, eased_frac))
     return lane, size
+
+
+def get_note_screen_transform(note: Any) -> StageScreenTransform:
+    # The stage already composed the camera projection in update_sequential.
+    result = +StageScreenTransform
+    if not note.is_attached and note.elevation == 0.0 and note.stage_ref.index > 0:
+        result @= note.stage_ref.get().screen_transform()
+    else:
+        result @= note.visual_stage_transform().to_screen_transform()
+    return result
 
 
 def draw_note(

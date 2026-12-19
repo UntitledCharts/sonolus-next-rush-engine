@@ -328,6 +328,9 @@ class MaskedEffectTests(unittest.TestCase):
                     visual_pivot_lane=0,
                     visual_half_offset=False,
                     visual_lane_particles=True,
+                    is_attached=False,
+                    elevation=0,
+                    stage_ref=SimpleNamespace(index=0),
                     visual_stage_transform=layout.identity_stage_transform,
                     aura_pool_limit=lambda *args: 12,
                 )

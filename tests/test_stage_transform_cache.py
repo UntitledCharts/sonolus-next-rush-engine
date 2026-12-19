@@ -10,6 +10,7 @@ from sonolus.script.vec import Vec2
 from sekai.lib import layout
 from sekai.lib import stage as stage_lib
 from sekai.lib.level_config import EngineRevision
+from sekai.lib.note import get_note_screen_transform
 from sekai.play import note as play_note
 from sekai.play.dynamic_stage import DynamicStage
 from sekai.watch import note as watch_note
@@ -47,6 +48,25 @@ class StageTransformCacheTests(unittest.TestCase):
             assert not notes._basic_has_stage_transform(note)
             assert_transform_equal(notes._basic_visual_stage_transform(note), layout.identity_stage_transform())
             read_stage.assert_not_called()
+
+    def test_only_unattached_notes_at_stage_height_use_the_screen_cache(self):
+        cached = +layout.IDENTITY_STAGE_SCREEN_TRANSFORM
+        cached.a02 = 0.25
+        stage = SimpleNamespace(screen_transform=Mock(return_value=cached))
+        for attached, elevation, index in ((False, 0, 1), (True, 0, 1), (False, 1, 1), (False, 0, 0)):
+            note = SimpleNamespace(
+                is_attached=attached,
+                elevation=elevation,
+                stage_ref=SimpleNamespace(index=index, get=Mock(return_value=stage)),
+                visual_stage_transform=Mock(return_value=layout.identity_stage_transform()),
+            )
+            actual = get_note_screen_transform(note)
+            if attached or elevation or not index:
+                note.stage_ref.get.assert_not_called()
+                assert actual == layout.IDENTITY_STAGE_SCREEN_TRANSFORM
+            else:
+                note.visual_stage_transform.assert_not_called()
+                assert actual == cached
 
     def test_stage_without_transform_does_not_compute_a_frame_cache(self):
         for stages in (DynamicStage, WatchDynamicStage):

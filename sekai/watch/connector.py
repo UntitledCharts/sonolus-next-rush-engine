@@ -91,6 +91,8 @@ class WatchConnector(WatchArchetype):
     kind: ConnectorKind = entity_data()
     ease_type: EaseType = entity_data()
     shared_stage_transform: bool = entity_data()
+    head_alpha_frac: float = entity_data()
+    tail_alpha_frac: float = entity_data()
     start_time: float = entity_data()
     scheduled_spawn_time: float = entity_data()
     end_time: float = entity_data()
@@ -135,6 +137,12 @@ class WatchConnector(WatchArchetype):
             and head.stage_ref.index == tail.stage_ref.index
             and head.elevation == tail.elevation
         )
+        # Same-beat alpha uses authored attachment/elevation data, independent of the camera.
+        self.head_alpha_frac = -1.0
+        self.tail_alpha_frac = -1.0
+        if self.segment_head.beat == self.segment_tail.beat:
+            self.head_alpha_frac = get_connector_alpha_frac(head, self.segment_head, self.segment_tail)
+            self.tail_alpha_frac = get_connector_alpha_frac(tail, self.segment_head, self.segment_tail)
         self.kind = self.segment_head.segment_kind
         self.render_info = get_connector_render_info(
             self.kind, self.segment_head.segment_layer, self.segment_head.target_time, self.segment_head.lane
@@ -230,6 +238,8 @@ class WatchConnector(WatchArchetype):
             self.draw_fake_damage_head()
             if self.render_info.alpha <= 0:
                 return
+            if current_time >= tail.target_time and not segment_head.segment_through_judge_line:
+                return
             head_note_alpha = head.visual_note_alpha
             tail_note_alpha = tail.visual_note_alpha
             if head_note_alpha <= 0 and tail_note_alpha <= 0:
@@ -270,6 +280,7 @@ class WatchConnector(WatchArchetype):
                 tail_visual_progress,
                 current_time if head_passed else head.target_time,
                 tail.target_time,
+                shared_stage_transform,
             ):
                 return
             head_transform = +StageTransform
@@ -282,11 +293,8 @@ class WatchConnector(WatchArchetype):
             head_mask = +VisualMask
             head_mask @= head.visual_mask
             tail_mask = tail.visual_mask
-            head_alpha_frac = -1.0
-            tail_alpha_frac = -1.0
-            if segment_head.beat == segment_tail.beat:
-                head_alpha_frac = get_connector_alpha_frac(head, segment_head, segment_tail)
-                tail_alpha_frac = get_connector_alpha_frac(tail, segment_head, segment_tail)
+            head_alpha_frac = self.head_alpha_frac
+            tail_alpha_frac = self.tail_alpha_frac
             if head_passed:
                 head_target_time = time()
                 head_note_alpha = lerp(head_note_alpha, tail_note_alpha, head_frac)
@@ -370,6 +378,7 @@ class WatchConnector(WatchArchetype):
             draw_connector(
                 kind=self.kind,
                 render_info=self.render_info,
+                visibility_checked=True,
                 animation_start_time=(
                     self.active_head.target_time
                     if self.active_head_ref.index > 0
