@@ -65,9 +65,7 @@ from sekai.play.input_manager import InputManager
 from sekai.play.static_stage import StaticStage
 
 
-class Initialization(StaticStage):
-    # Keep the stage, HUD and per-frame camera refresh on a level-owned
-    # entity. They must not depend on a one-off Spawn surviving a seek.
+class Initialization(PlayArchetype):
     name = archetype_names.INITIALIZATION
 
     revision: EngineRevision = imported(name="revision", default=EngineRevision.SONOLUS_1_1_0)
@@ -117,10 +115,19 @@ class Initialization(StaticStage):
             schedule_auto_connector_sfx(self.entity_count)
 
     def initialize(self):
-        StaticStage.initialize(self)
+        StaticStage.spawn()
         InputManager.spawn()
         ConnectorSfxManager.spawn()
         self.replay_revision = self.revision
+
+    def spawn_order(self) -> float:
+        return -1e8
+
+    def should_spawn(self) -> bool:
+        return True
+
+    def update_parallel(self):
+        self.despawn = True
 
 
 def sorted_linked_list(entity_count: int):

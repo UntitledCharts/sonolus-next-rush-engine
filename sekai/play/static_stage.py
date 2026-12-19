@@ -3,7 +3,7 @@ from sonolus.script.array import Array, Dim
 from sonolus.script.containers import VarArray
 from sonolus.script.globals import level_memory
 from sonolus.script.record import Record
-from sonolus.script.runtime import is_skip, offset_adjusted_time, time
+from sonolus.script.runtime import offset_adjusted_time, time
 
 from sekai.lib import archetype_names
 from sekai.lib.custom_elements import LifeManager, ScoreBarCache, ScoreIndicator
@@ -54,10 +54,7 @@ class StaticStage(PlayArchetype):
 
     @callback(order=-3)
     def update_sequential(self):
-        skipped = is_skip()
-        if skipped:
-            self.score_cache.ready = False
-        refresh_layout(reset_progress_bounds=skipped)
+        refresh_layout()
         reset_fever_bounds()
 
     @callback(order=4)
