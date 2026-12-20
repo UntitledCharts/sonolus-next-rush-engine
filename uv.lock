@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.15"
 
 [[package]]
@@ -17,7 +17,7 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "sonolus-py", specifier = "~=1.3.0" }]
+requires-dist = [{ name = "sonolus-py", specifier = "~=1.4.0" }]
 
 [package.metadata.requires-dev]
 dev = [
@@ -75,17 +75,17 @@ wheels = [
 
 [[package]]
 name = "sonolus-py"
-version = "1.3.0"
+version = "1.4.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/fe/91/5f67efd8e9591fcc756ed10774926d6725cb12166851b47dc3de7441e9b1/sonolus_py-1.3.0.tar.gz", hash = "sha256:fc0828f6f42fc741f79f7f8eb2cc5198f5d91cb4cc7b673cde5035fa276b5b86", size = 366713, upload-time = "2026-10-29T05:38:50.272Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/11/e2/0fde32ea1961cd24cb1b8492953e5a64f43f69ea18fd9de457fae1da2150/sonolus_py-1.4.0.tar.gz", hash = "sha256:2234ec9f2529d10bc1e760f6cb81df4977c5d297c3dc3a4a85b1029352e49f0a", size = 346323, upload-time = "2026-12-20T07:11:23.156Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/f0/c6/d23a475e6fca2898946b507e15657b93749e8e914aa19376eb6502cdef81/sonolus_py-1.3.0-cp315-cp315-macosx_11_0_arm64.whl", hash = "sha256:15b6caf17f56dfac073630fd146599dac07af16343c8925020429a5c62901de9", size = 1119888, upload-time = "2026-10-29T05:38:38.046Z" },
-    { url = "https://files.pythonhosted.org/packages/2a/ad/0311290c12435785650edea3860117b5b99519446cd677bbdd33d8093bc9/sonolus_py-1.3.0-cp315-cp315-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:e63a223711a2dd578ad20bb03ee013078484d9143c00d4edf731e216eb87980e", size = 5990789, upload-time = "2026-10-29T05:38:39.737Z" },
-    { url = "https://files.pythonhosted.org/packages/b8/ad/bf4f9aba79d9d5fa40560872805675894c1fceacd3e5e47f24aa70aff6cd/sonolus_py-1.3.0-cp315-cp315-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:3d601b3398975bd846e886d181ddde5fe2ed9148b9dd429efdcb11b466ca0d46", size = 6089542, upload-time = "2026-10-29T05:38:41.574Z" },
-    { url = "https://files.pythonhosted.org/packages/e0/b5/cb512f4f9f9d7bd9bae22fde64845d42b8b2a6a805e1aaadd139df4d3d9d/sonolus_py-1.3.0-cp315-cp315-musllinux_1_2_aarch64.whl", hash = "sha256:559a95011f554ce33ee0b22791f9982cc1fe20e817a685ba92a4965630778432", size = 6874536, upload-time = "2026-10-29T05:38:43.243Z" },
-    { url = "https://files.pythonhosted.org/packages/b7/b1/ac85511082894c19f19c95f361e5e6a3b96d0346658a9ad2a8da10fdf50d/sonolus_py-1.3.0-cp315-cp315-musllinux_1_2_x86_64.whl", hash = "sha256:0775cc1a80babff063f59ca2a30880e2b502c29629d64b7459e98dd68643a378", size = 7120507, upload-time = "2026-10-29T05:38:45.189Z" },
-    { url = "https://files.pythonhosted.org/packages/f7/28/2cc0d7dae59719a541188f943e72b0cbb2a5ad8ade894621c4c8c8077df4/sonolus_py-1.3.0-cp315-cp315-win_amd64.whl", hash = "sha256:74a6c6efad89be08c7798f016b4137f85401e19100ffdb61bc109f413aa96617", size = 1195438, upload-time = "2026-10-29T05:38:47.004Z" },
-    { url = "https://files.pythonhosted.org/packages/e6/2d/c10b54951c0e85628c878bd0920a5505b67b0be9175248755dc96d4b832f/sonolus_py-1.3.0-cp315-cp315-win_arm64.whl", hash = "sha256:a1d25e9483c0ce50f39d4971dddfa5c00b9c1d4db489ad29384b03c259b8b836", size = 1340498, upload-time = "2026-10-29T05:38:49.015Z" },
+    { url = "https://files.pythonhosted.org/packages/f9/0d/d199d341113a6a74f1d2af3779dcdc0b13eebbd9ce6b81f091c6c782c64c/sonolus_py-1.4.0-cp315-cp315-macosx_11_0_arm64.whl", hash = "sha256:64523b235581a2f17fb58e4437e5b444d172a9508c3425ec24d08ca0f8763c98", size = 989176, upload-time = "2026-12-20T07:11:11.533Z" },
+    { url = "https://files.pythonhosted.org/packages/5a/19/0cf7ce7351631b49b4f12102878fa7eb44a6c2ecc33a067a42079891a8b0/sonolus_py-1.4.0-cp315-cp315-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:6e02503d249d3e368306d561d3e0bde8ba4e411c8b9ee6ffb82eb53a0494ce07", size = 5623186, upload-time = "2026-12-20T07:11:12.916Z" },
+    { url = "https://files.pythonhosted.org/packages/29/39/97a5766813cd29c810122ccacc0dda6973ef385da11fb7380b21af1bc2fd/sonolus_py-1.4.0-cp315-cp315-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:2c6c2125d6094c11faa2f3af04160859e8950a309e00b5a8b6a24aa5688ee139", size = 5713132, upload-time = "2026-12-20T07:11:14.755Z" },
+    { url = "https://files.pythonhosted.org/packages/ab/29/8a11db40237e0d98242792cc1edcb203430d4670d3ba48bcda1ccc0d21b2/sonolus_py-1.4.0-cp315-cp315-musllinux_1_2_aarch64.whl", hash = "sha256:e31ebe214c55e8b96006e0170fb3d4553510b4351a17e5e068ca22f28c589b54", size = 6506625, upload-time = "2026-12-20T07:11:16.56Z" },
+    { url = "https://files.pythonhosted.org/packages/e8/8a/cddab3cbfb99d60f88f309b2f2857a078c51d8fba419c2a4d3e8e27c6532/sonolus_py-1.4.0-cp315-cp315-musllinux_1_2_x86_64.whl", hash = "sha256:7d246b0820016d62225d3072738bf4b3c9cd7908605c7006888fc366c3d4f226", size = 6706515, upload-time = "2026-12-20T07:11:19.098Z" },
+    { url = "https://files.pythonhosted.org/packages/7f/f1/49143b7060ed17a96e45ef5b99f9d3910e7efb181dbdc683d8addaa8da6c/sonolus_py-1.4.0-cp315-cp315-win_amd64.whl", hash = "sha256:aec94de84ae1740ef41b594e3ae56a4d2365dd91b5fb978167f49f484a9c075b", size = 1093476, upload-time = "2026-12-20T07:11:20.624Z" },
+    { url = "https://files.pythonhosted.org/packages/2c/37/a430986a8f72dc38cef07ccde2baab5cb5525d0f952292fcd1acee3ab7bf/sonolus_py-1.4.0-cp315-cp315-win_arm64.whl", hash = "sha256:d7df13cda56a60e5ff98c7e9f72bb73bf60d63bea5a05cd0c30ce0b2dcfe45ba", size = 1237270, upload-time = "2026-12-20T07:11:21.928Z" },
 ]
 
 [[package]]
