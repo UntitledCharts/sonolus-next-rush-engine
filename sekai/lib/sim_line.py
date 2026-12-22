@@ -59,9 +59,11 @@ def draw_sim_line(line: Any, now: float):
     # Notes without a stage transform draw with the identity, as in BaseNote.
     if line.left.has_stage_transform() or line.right.has_stage_transform():
         left_transform @= line.left.visual_stage_transform().to_screen_transform()
-        right_transform @= (
-            left_transform if line.shared_stage_transform else line.right.visual_stage_transform().to_screen_transform()
-        )
+        # Sonolus.py requires a separate record copy on each control-flow path.
+        if line.shared_stage_transform:
+            right_transform @= left_transform
+        else:
+            right_transform @= line.right.visual_stage_transform().to_screen_transform()
     else:
         left_transform @= IDENTITY_STAGE_SCREEN_TRANSFORM
         right_transform @= IDENTITY_STAGE_SCREEN_TRANSFORM
