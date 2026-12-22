@@ -240,11 +240,16 @@ class WatchConnector(WatchArchetype):
                 return
             if current_time >= tail.target_time and not segment_head.segment_through_judge_line:
                 return
-            head_note_alpha = head.visual_note_alpha
-            tail_note_alpha = tail.visual_note_alpha
-            if head_note_alpha <= 0 and tail_note_alpha <= 0:
-                return
             shared_stage_transform = self.shared_stage_transform
+            # Shared, unattached endpoints have one stage alpha. Defer that lookup
+            # until their progress test passes, without skipping input or replay updates.
+            if not shared_stage_transform:
+                head_note_alpha = head.visual_note_alpha
+                tail_note_alpha = tail.visual_note_alpha
+                if head_note_alpha <= 0 and tail_note_alpha <= 0:
+                    return
+            else:
+                head_note_alpha = tail_note_alpha = 0.0
             frozen = False
             head_visual_progress = 0.0
             tail_visual_progress = 0.0
@@ -283,6 +288,11 @@ class WatchConnector(WatchArchetype):
                 shared_stage_transform,
             ):
                 return
+            if shared_stage_transform:
+                tail_note_alpha = tail.visual_note_alpha
+                if tail_note_alpha <= 0:
+                    return
+                head_note_alpha = tail_note_alpha
             head_transform = +StageTransform
             tail_transform = +StageTransform
             tail_transform @= tail.visual_stage_transform()
@@ -291,8 +301,11 @@ class WatchConnector(WatchArchetype):
             else:
                 head_transform @= head.visual_stage_transform()
             head_mask = +VisualMask
-            head_mask @= head.visual_mask
             tail_mask = tail.visual_mask
+            if shared_stage_transform:
+                head_mask @= tail_mask
+            else:
+                head_mask @= head.visual_mask
             head_alpha_frac = self.head_alpha_frac
             tail_alpha_frac = self.tail_alpha_frac
             if head_passed:

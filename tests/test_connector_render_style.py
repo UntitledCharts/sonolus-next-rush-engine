@@ -339,6 +339,39 @@ class ConnectorRenderStyleTests(unittest.TestCase):
             assert isclose(active[10], row[10] / 2 / (1 - normal[10] * 0.8))
         assert [q[10] for q in render(5, 0.6, 1, now=10.375, animation=False).draws] == [q[10] for q in fast.draws]
 
+    def test_lane_fade_matches_generic_samples_in_both_directions(self):
+        # With constant lane and width, changing the easing must not move an edge.
+        # A quadratic ease forces the generic renderer with the same alpha grid.
+        for start, end in [(1, 0.2), (0.2, 1), (1.2, -0.2)]:
+            for now, quality, animation in [(9, 1, True), (10.375, 2, True), (10.375, 0.5, False)]:
+                with self.subTest(start=start, end=end, now=now, quality=quality):
+                    runners = []
+                    for easing in (EaseType.LINEAR, EaseType.IN_QUAD):
+                        values = default_probe_values(
+                            kind=ConnectorKind.GUIDE_RED,
+                            ease_type=easing,
+                            head_lane=-4,
+                            tail_lane=-4,
+                            head_size=1,
+                            tail_size=1,
+                            head_progress=start,
+                            tail_progress=end,
+                        )
+                        runner, node = prepare_probe(
+                            self.compiled,
+                            1,
+                            values,
+                            options={"guide_quality": quality, "connector_animation": animation},
+                        )
+                        runner.set(PlayBlock.RuntimeUpdate, 0, now)
+                        runner.ops = 0
+                        runner.run(node)
+                        runners.append(runner)
+                    fast, generic = runners
+                    assert len(fast.draws) > 1
+                    assert fast.draws == generic.draws
+                    assert fast.ops < generic.ops
+
     def test_cached_style_reduces_render_work(self):
         values = default_probe_values(state=ConnectorVisualState.ACTIVE)
         before, before_node = prepare_probe(self.compiled, 0, values)

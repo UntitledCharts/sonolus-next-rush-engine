@@ -10,7 +10,15 @@ from sonolus.script.debug import simulation_context
 
 from sekai.lib.connector import elevation_connector_fracs
 from sekai.lib.ease import EaseType
-from sekai.lib.layout import DynamicLayout, blend_stage_transform, identity_stage_transform
+from sekai.lib.layout import (
+    DynamicLayout,
+    ElevationTransformPreparation,
+    Layout,
+    StageTransformParams,
+    blend_stage_transform,
+    current_layout_transform,
+    identity_stage_transform,
+)
 
 
 class ElevationConnectorSamplingTests(unittest.TestCase):
@@ -26,6 +34,31 @@ class ElevationConnectorSamplingTests(unittest.TestCase):
         DynamicLayout.rotate = 0
         DynamicLayout.rotate_sin = 0
         DynamicLayout.rotate_cos = 1
+
+    def test_shared_stage_samples_each_height_without_blending_equal_transforms(self):
+        Layout.field_h = 2
+        camera = current_layout_transform()
+        for shifted, attached in ((False, False), (True, False), (False, True)):
+            prep = +ElevationTransformPreparation
+            prep.projection.prepare(camera)
+            params = +StageTransformParams
+            params.stage_rotate = 0.25
+            prep.head.head.prepare(camera, params, prep.projection)
+            params.x_lane_translate = 1 if shifted else 0
+            prep.tail.head.prepare(camera, params, prep.projection)
+            prep.head.effective_elevation = 5.5
+            prep.tail.effective_elevation = 5.75
+            prep.tail.attached = attached
+            if attached:
+                prep.tail.tail.prepare(camera, params, prep.projection)
+                prep.tail.frac = 0.5
+            for frac in (0.0, 0.5, 1.0, 0.5):
+                height = 5.5 + frac * 0.25
+                expected = blend_stage_transform(
+                    prep.head.at(prep.projection, height), prep.tail.at(prep.projection, height), frac
+                )
+                assert prep.at(frac, frac) == expected
+                assert prep.single_stage == (not shifted and not attached)
 
     def sample(self, minimum_detail: float) -> tuple[list[float], int]:
         head = identity_stage_transform()

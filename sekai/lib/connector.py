@@ -2532,6 +2532,44 @@ def draw_connector_default(
     segment_count = connector_segment_count(geometry_detail, alpha_range, quality, path_length)
     if len(circular_fracs) > 0:
         segment_count = len(circular_fracs)
+    # A straight fade needs the original approach and alpha samples, but
+    # no per-slice easing, attachment, mask or transform resolution.
+    if (
+        segment_count > 1
+        and not has_transform
+        and not mask_enabled
+        and not render_cache.camera_rotated
+        and ease_type == EaseType.LINEAR
+        and not ease_over_elevation
+        and head_lane == tail_lane
+        and head_size == tail_size
+        and head_size > 0
+        and is_guide_connector(kind)
+    ):
+        draw_lane_fade(
+            head_lane,
+            head_size,
+            segment_count,
+            start_visual_progress,
+            end_visual_progress,
+            start_travel,
+            end_travel,
+            approach_cache,
+            start_frac,
+            end_frac,
+            head_alpha,
+            tail_alpha,
+            alpha_option,
+            head_target_time,
+            tail_target_time,
+            segment_head_target_time,
+            visual_state,
+            normal_sprite,
+            active_sprite,
+            z_normal,
+            z_active,
+        )
+        return
     # Use fewer segments where the curve bends less.
     piece_counts = VarArray[int, Dim[CONNECTOR_CURVE_PIECES]].new()
     geometry_count = ceil(geometry_detail * quality)
@@ -2680,6 +2718,72 @@ def draw_connector_default(
             last_elevation_frac = next_elevation_frac
 
 
+def draw_lane_fade(
+    lane: float,
+    size: float,
+    count: int,
+    start_progress: float,
+    end_progress: float,
+    start_travel: float,
+    end_travel: float,
+    approach_cache: ApproachCache,
+    start_frac: float,
+    end_frac: float,
+    head_alpha: float,
+    tail_alpha: float,
+    alpha_option: float,
+    head_time: float,
+    tail_time: float,
+    animation_start_time: float,
+    visual_state: ConnectorVisualState,
+    normal_sprite: Sprite,
+    active_sprite: Sprite,
+    z_normal: ZIndexes,
+    z_active: ZIndexes,
+):
+    step = 1 / count
+    travel = start_travel
+    width = tilt_width_factor(travel)
+    left = (lane - size) * width * DynamicLayout.w_scale + DynamicLayout.x_translate
+    right = (lane + size) * width * DynamicLayout.w_scale + DynamicLayout.x_translate
+    y = travel * DynamicLayout.h_scale + DynamicLayout.t
+    alpha = lerp(head_alpha, tail_alpha, start_frac)
+    target = lerp(head_time, tail_time, start_frac)
+    animate = visual_state == ConnectorVisualState.ACTIVE and active_sprite.is_available and Options.connector_animation
+    mix = connector_animation_mix(animation_start_time) if animate else 0.0
+    for i in range(1, count + 1):
+        sample = i * step
+        frac = lerp(start_frac, end_frac, sample)
+        progress = lerp(start_progress, end_progress, sample)
+        next_travel = end_travel if progress == end_progress else approach_cache.at(progress)
+        next_width = tilt_width_factor(next_travel)
+        next_left = (lane - size) * next_width * DynamicLayout.w_scale + DynamicLayout.x_translate
+        next_right = (lane + size) * next_width * DynamicLayout.w_scale + DynamicLayout.x_translate
+        next_y = next_travel * DynamicLayout.h_scale + DynamicLayout.t
+        next_alpha = lerp(head_alpha, tail_alpha, frac)
+        next_target = lerp(head_time, tail_time, frac)
+        opacity = get_alpha((target + next_target) / 2) * alpha_option
+        a = clamp((alpha + next_alpha) / 2 * opacity, 0, 1)
+        if a > 0:
+            layout = +Quad
+            if travel >= next_travel:
+                layout @= Quad(
+                    bl=Vec2(left, y), br=Vec2(right, y), tl=Vec2(next_left, next_y), tr=Vec2(next_right, next_y)
+                )
+            else:
+                layout @= Quad(
+                    bl=Vec2(next_left, next_y), br=Vec2(next_right, next_y), tl=Vec2(left, y), tr=Vec2(right, y)
+                )
+            if animate:
+                normal_alpha, active_alpha = connector_opacities(a, mix)
+                normal_sprite.draw(layout, z=z_normal.tuple, a=normal_alpha)
+                active_sprite.draw(layout, z=z_active.tuple, a=active_alpha)
+            else:
+                normal_sprite.draw(layout, z=z_normal.tuple, a=a)
+        left, right, y = next_left, next_right, next_y
+        travel, alpha, target = next_travel, next_alpha, next_target
+
+
 def connector_animation_mix(animation_start_time: float) -> float:
     return (1 - cos(2 * pi * (time() - animation_start_time) / 0.5)) / 2
 
@@ -2742,6 +2846,34 @@ def draw_straight_guide(
         visual_state == ConnectorVisualState.ACTIVE and style.active_sprite.is_available and Options.connector_animation
     )
     mix = connector_animation_mix(animation_start_time) if animate else 0.0
+    # Axis-aligned strips share both X coordinates and the same Y at each edge.
+    # Keep the exact sample positions and opacity, even when drawn upside down.
+    if count > 1 and bar.bl.x == bar.tl.x and bar.br.x == bar.tr.x and bar.bl.y == bar.br.y and bar.tl.y == bar.tr.y:
+        left_x = bar.bl.x
+        right_x = bar.br.x
+        bottom = bar.bl.y
+        alpha = head_alpha
+        for i in range(1, count + 1):
+            frac = i / count
+            top = lerp(bar.bl.y, bar.tl.y, frac)
+            next_alpha = lerp(head_alpha, tail_alpha, frac)
+            a = clamp((alpha + next_alpha) / 2 * opacity, 0, 1)
+            if a > 0:
+                layout = Quad(
+                    bl=Vec2(left_x, bottom),
+                    br=Vec2(right_x, bottom),
+                    tl=Vec2(left_x, top),
+                    tr=Vec2(right_x, top),
+                )
+                if animate:
+                    normal_alpha, active_alpha = connector_opacities(a, mix)
+                    style.normal_sprite.draw(layout, z=z_normal.tuple, a=normal_alpha)
+                    style.active_sprite.draw(layout, z=z_active.tuple, a=active_alpha)
+                else:
+                    style.normal_sprite.draw(layout, z=z_normal.tuple, a=a)
+            bottom = top
+            alpha = next_alpha
+        return
     left = +bar.bl
     right = +bar.br
     alpha = head_alpha

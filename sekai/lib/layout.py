@@ -727,15 +727,26 @@ class ElevationTransformPreparation(Record):
     cached_elevation: float
     cached_head: StageTransform
     cached_tail: StageTransform
+    single_stage: bool
 
     def at(self, interp_frac: float, elevation_frac: float) -> StageTransform:
         elevation = lerp(self.head.effective_elevation, self.tail.effective_elevation, elevation_frac)
+        # Compare the height-independent terms once, not the projected endpoints.
+        # Attached notes can use different parent heights even on the same stage.
+        if not self.cache_valid:
+            self.single_stage = not self.head.attached and not self.tail.attached and self.head.head == self.tail.head
         if not self.cache_valid or self.cached_elevation != elevation:
             self.cached_head @= self.head.at(self.projection, elevation)
-            self.cached_tail @= self.tail.at(self.projection, elevation)
+            if not self.single_stage:
+                self.cached_tail @= self.tail.at(self.projection, elevation)
             self.cached_elevation = elevation
             self.cache_valid = True
-        return blend_stage_transform(self.cached_head, self.cached_tail, interp_frac)
+        result = +StageTransform
+        if self.single_stage:
+            result @= self.cached_head
+        else:
+            result @= blend_stage_transform(self.cached_head, self.cached_tail, interp_frac)
+        return result
 
 
 class NoteStageParams(Record):
