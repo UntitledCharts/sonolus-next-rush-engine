@@ -96,6 +96,8 @@ class ElevationCompatibilityTests(unittest.TestCase):
                     target_time=2,
                     elevation=2,
                 )
+                cls.prepare_attachment(fake)  # pyright: ignore[reportArgumentType]
+                assert fake.attach_eased_frac == 0.25
                 head = cls.head_ease_frac.fget
                 tail = cls.tail_ease_frac.fget
                 assert head is not None

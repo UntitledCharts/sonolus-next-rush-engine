@@ -23,6 +23,19 @@ class FrameWorkTests(unittest.TestCase):
         DynamicLayout.progress_start = 0
         DynamicLayout.progress_cutoff = 1.1
 
+    def test_only_empty_groups_without_speed_override_use_default_trajectory(self):
+        for first, speed, expected in ((0, 0, 0), (1, 0, 7), (0, 8, 7)):
+            note = SimpleNamespace(timescale_group=SimpleNamespace(index=7), target_time=2)
+            group = SimpleNamespace(first_ref=SimpleNamespace(index=first), force_note_speed=speed)
+            with (
+                patch.object(timescale_consumer, "timescale_group_archetype") as groups,
+                patch.object(timescale_consumer, "locate_target") as locate,
+            ):
+                groups.return_value.at.return_value = group
+                timescale_consumer.prepare_note_timescale(note)
+                assert note.timescale_group.index == expected
+                locate.assert_called_once_with(note.timescale_group, 2)
+
     def test_shared_progress_handles_zero_rewind_and_missing_owner(self):
         note = SimpleNamespace(
             timescale_group=SimpleNamespace(index=1),
@@ -35,24 +48,23 @@ class FrameWorkTests(unittest.TestCase):
         first, second = +TrajectoryCache, +TrajectoryCache
         with (
             patch.object(timescale_consumer, "Options", SimpleNamespace(disable_timescale=False)),
-            patch.object(timescale_consumer, "prepare_note_trajectories") as prepare,
-            patch.object(timescale_consumer, "note_progress", side_effect=lambda n, a, b, now: now + 0.5),
+            patch.object(timescale_consumer, "note_progress", side_effect=lambda n, a, b, now: now + 0.5) as progress,
         ):
             timescale_consumer.publish_note_progress(note, 0)
-            prepare.assert_not_called()
+            progress.assert_not_called()
             timescale_consumer.register_progress_consumer(note)
             assert timescale_consumer.note_visual_progress(note, first, second, 0) == 0.375
-            prepare.assert_called_once_with(note, first, second, 0)
+            progress.assert_called_once_with(note, first, second, 0)
             for now in (0, 1, 0, -2):
-                prepare.reset_mock()
+                progress.reset_mock()
                 timescale_consumer.publish_note_progress(note, now)
                 for offset in (0, 0.25, -0.5):
                     note.visual_y_offset = offset
                     assert timescale_consumer.note_visual_progress(note, first, second, now) == now + 0.5 - offset
-                prepare.assert_called_once_with(note, note.trajectory_first, note.trajectory_second, now)
+                progress.assert_called_once_with(note, note.trajectory_first, note.trajectory_second, now)
             # The connector remains visible after the owner has stopped updating.
             assert timescale_consumer.note_visual_progress(note, first, second, 2) == 3
-            assert prepare.call_count == 2
+            assert progress.call_count == 2
 
     def test_disabled_lines_do_not_register_endpoints_or_spawn(self):
         for module, cls in ((play_line, play_line.SimLine), (watch_line, watch_line.WatchSimLine)):
@@ -71,6 +83,8 @@ class FrameWorkTests(unittest.TestCase):
             visual_stage_transform=Mock(side_effect=AssertionError("unneeded transform")),
         )
         line = SimpleNamespace(
+            shared_progress=False,
+            shared_stage_transform=False,
             left=endpoint,
             right=endpoint,
             left_trajectory_first=+TrajectoryCache,
@@ -90,6 +104,22 @@ class FrameWorkTests(unittest.TestCase):
             assert draw.call_count == 1
             assert draw.call_args.kwargs["left_transform"] == IDENTITY_STAGE_SCREEN_TRANSFORM
             assert draw.call_args.kwargs["right_transform"] == IDENTITY_STAGE_SCREEN_TRANSFORM
+
+        line.shared_progress = line.shared_stage_transform = True
+        endpoint.has_stage_transform.return_value = True
+        endpoint.visual_stage_transform.side_effect = None
+        with (
+            patch.object(sim_line, "Options", SimpleNamespace(sim_line_enabled=True)),
+            patch.object(sim_line, "note_visual_progress", return_value=0.5) as progress,
+            patch.object(sim_line, "_draw_visible_line") as draw,
+        ):
+            endpoint.visual_stage_transform.return_value.to_screen_transform.return_value = (
+                IDENTITY_STAGE_SCREEN_TRANSFORM
+            )
+            sim_line.draw_sim_line(line, 0.5)
+            progress.assert_called_once()
+            endpoint.visual_stage_transform.assert_called_once()
+            draw.assert_called_once()
 
     def test_offscreen_connector_keeps_hitbox_and_fake_head_before_culling(self):
         endpoint = SimpleNamespace(

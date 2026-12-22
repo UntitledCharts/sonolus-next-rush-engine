@@ -10,6 +10,7 @@ from sonolus.script.record import Record
 
 from sekai.lib import archetype_names
 from sekai.lib.ease import safe_unlerp_clamped
+from sekai.lib.layout import conservative_progress_bounds
 from sekai.lib.options import Options
 from sekai.lib.stage import stage_note_visibility_end_before, stage_note_visibility_start
 from sekai.lib.timescale import (
@@ -20,10 +21,20 @@ from sekai.lib.timescale import (
     group_visibility_end,
     group_visibility_end_before,
     group_visibility_start,
-    prepare_trajectory,
+    locate_target,
     register_group_window,
+    timescale_group_archetype,
 )
-from sekai.lib.timescale_visibility import VisibilitySource, first_visible, get_sources_visual_spawn_time
+from sekai.lib.timescale_visibility import VisibilitySource, first_visible
+
+
+def prepare_note_timescale(note: Any) -> None:
+    # Empty groups with a speed override still affect the approach duration.
+    if note.timescale_group.index > 0:
+        group = timescale_group_archetype().at(note.timescale_group.index)
+        if group.first_ref.index == 0 and group.force_note_speed == 0:
+            note.timescale_group.index = 0
+    note.target_position = locate_target(note.timescale_group, note.target_time)
 
 
 def register_note_group_window(note: Any, start: float, end: float) -> None:
@@ -44,17 +55,6 @@ def register_connector_group_window(head: Any, tail: Any, group: EntityRef, star
         register_group_window(group, start, end)
 
 
-def prepare_note_trajectories(note: Any, first: TrajectoryCache, second: TrajectoryCache, now: float) -> None:
-    if note.is_attached:
-        head = note.attach_head_ref.get()
-        tail = note.attach_tail_ref.get()
-        if now < head.target_time:
-            prepare_trajectory(head.timescale_group, head.target_time, head.target_position, first, now)
-        prepare_trajectory(tail.timescale_group, tail.target_time, tail.target_position, second, now)
-    else:
-        prepare_trajectory(note.timescale_group, note.target_time, note.target_position, first, now)
-
-
 def _basic_progress(note: Any, cache: TrajectoryCache, now: float) -> float:
     distance = evaluate_trajectory(note.timescale_group, note.target_time, note.target_position, cache, now)
     return 1.0 - distance / group_preempt_time(note.timescale_group)
@@ -73,8 +73,7 @@ def note_progress(note: Any, first: TrajectoryCache, second: TrajectoryCache, no
     head_progress = _basic_progress(head, first, now) if now < head.target_time else 1.0
     tail_progress = _basic_progress(tail, second, now)
     head_frac = 0.0 if now < head.target_time else safe_unlerp_clamped(head.target_time, tail.target_time, now)
-    target_frac = safe_unlerp_clamped(head.target_time, tail.target_time, note.target_time)
-    return lerp(head_progress, tail_progress, safe_unlerp_clamped(head_frac, 1.0, target_frac))
+    return lerp(head_progress, tail_progress, safe_unlerp_clamped(head_frac, 1.0, note.head_ease_frac))
 
 
 class FrameProgress(Record):
@@ -93,7 +92,6 @@ def publish_note_progress(note: Any, now: float) -> None:
     # Only the note writes shared memory, after timescale groups update and before parallel drawing.
     if note.frame_progress.time == inf:
         return
-    prepare_note_trajectories(note, note.trajectory_first, note.trajectory_second, now)
     note.frame_progress.value = note_progress(note, note.trajectory_first, note.trajectory_second, now)
     note.frame_progress.time = now
 
@@ -102,7 +100,6 @@ def note_visual_progress(note: Any, first: TrajectoryCache, second: TrajectoryCa
     # Anchors may never spawn. Lines can also outlive either endpoint or appear first on a seek.
     if note.frame_progress.time == now:
         return note.frame_progress.value - note.visual_y_offset
-    prepare_note_trajectories(note, first, second, now)
     return note_progress(note, first, second, now) - note.visual_y_offset
 
 
@@ -291,6 +288,7 @@ def _append_visibility_source(
         VisibilitySource(
             note.timescale_group.index,
             note.target_time,
+            note.target_position,
             group_preempt_time(note.timescale_group),
             offsets.start,
             offsets.end,
@@ -315,7 +313,8 @@ def note_visual_spawn_time(note: Any, latest: float) -> float:
         return inf
     sources = +VarArray[VisibilitySource, Dim[4]]
     append_note_visibility_sources(note, sources)
-    return get_sources_visual_spawn_time(sources, latest)
+    bounds = conservative_progress_bounds()
+    return first_visible(sources, bounds.start, bounds.end, MIN_START_TIME, latest)
 
 
 @level_data
@@ -371,17 +370,10 @@ def prepare_note_visual_times(note: Any, latest: float, is_anchor: bool) -> tupl
     return natural_start, end
 
 
-def segment_visual_spawn_time(head: Any, tail: Any, latest: float) -> float:
-    if latest < MIN_START_TIME:
-        return inf
-    sources = +VarArray[VisibilitySource, Dim[4]]
-    append_note_visibility_sources(head, sources)
-    append_note_visibility_sources(tail, sources)
-    return get_sources_visual_spawn_time(sources, latest)
-
-
 def legacy_connector_spawn_time(head: Any) -> float:
     sources = +VarArray[VisibilitySource, Dim[4]]
     duration = lerp(0.35, 4, safe_unlerp_clamped(12, 1, Options.note_speed) ** 1.31)
-    sources.append(VisibilitySource(head.timescale_group.index, head.target_time, duration, 0, 0, False))
+    sources.append(
+        VisibilitySource(head.timescale_group.index, head.target_time, head.target_position, duration, 0, 0, False)
+    )
     return first_visible(sources, 0.0, 1.0, MIN_START_TIME, head.target_time)

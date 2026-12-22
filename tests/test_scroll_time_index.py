@@ -67,7 +67,13 @@ class TimescaleTimeIndexTests(unittest.TestCase):
         sources = VarArray[visibility.VisibilitySource, Dim[4]].new()
         sources.append(
             visibility.VisibilitySource(
-                group=1, hit_time=0, preempt=1, offset_min=0, offset_max=0, clamp_after_hit=False
+                group=1,
+                hit_time=0,
+                target=+ts.TargetPosition,
+                preempt=1,
+                offset_min=0,
+                offset_max=0,
+                clamp_after_hit=False,
             )
         )
         with (

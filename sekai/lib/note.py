@@ -3,10 +3,8 @@ from enum import IntEnum, auto
 from math import ceil, floor
 from typing import Any, Literal, TypeIs, assert_never, cast
 
-from sonolus.script.archetype import EntityRef, HapticType, PlayArchetype, WatchArchetype, get_archetype_by_name
-from sonolus.script.array import Dim
+from sonolus.script.archetype import HapticType, PlayArchetype, WatchArchetype, get_archetype_by_name
 from sonolus.script.bucket import Bucket, Judgment
-from sonolus.script.containers import VarArray
 from sonolus.script.easing import ease_in_cubic
 from sonolus.script.effect import Effect
 from sonolus.script.interval import Interval, lerp, unlerp_clamped
@@ -44,7 +42,7 @@ from sekai.lib.connector import (
     get_connector_base_kind,
     get_connector_style,
 )
-from sekai.lib.ease import EaseType, ease, safe_unlerp_clamped
+from sekai.lib.ease import safe_unlerp_clamped
 from sekai.lib.effect import EMPTY_EFFECT, SFX_DISTANCE, Effects, first_available_effect
 from sekai.lib.layer import (
     LAYER_NOTE_ARROW,
@@ -79,7 +77,6 @@ from sekai.lib.layout import (
     layout_slim_note_body_fallback,
     layout_tick,
     layout_tick_effect,
-    preempt_time,
     transformed_vec_at,
 )
 from sekai.lib.level_config import LevelConfig
@@ -113,8 +110,6 @@ from sekai.lib.slot_effect import (
     draw_slot_effect,
     draw_slot_glow_effect,
 )
-from sekai.lib.timescale import group_force_note_speed
-from sekai.lib.timescale_visibility import VisibilitySource, get_sources_visual_spawn_time, group_index
 
 
 class NoteKind(IntEnum):
@@ -346,22 +341,6 @@ def mirror_flick_direction(direction: FlickDirection) -> FlickDirection:
             assert_never(direction)
 
 
-def get_visual_spawn_time(
-    timescale_group: int | EntityRef,
-    target_time: float,
-    offset_min: float = 0.0,
-    offset_max: float = 0.0,
-):
-    force_speed = group_force_note_speed(timescale_group)
-    sources = VarArray[VisibilitySource, Dim[4]].new()
-    sources.append(
-        VisibilitySource(
-            group_index(timescale_group), target_time, preempt_time(force_speed), offset_min, offset_max, False
-        )
-    )
-    return get_sources_visual_spawn_time(sources, target_time)
-
-
 def get_attach_frac(
     head_target_time: float,
     tail_target_time: float,
@@ -386,31 +365,13 @@ def get_attach_frac_for_note(
     return get_attach_frac(head_target_time, tail_target_time, target_time)
 
 
-def get_attach_eased_frac(
-    ease_type: EaseType,
-    head_target_time: float,
-    tail_target_time: float,
-    target_time: float,
-) -> float:
-    return ease(ease_type, get_attach_frac(head_target_time, tail_target_time, target_time))
-
-
 def get_attach_params(
-    ease_type: EaseType,
     head_lane: float,
     head_size: float,
-    head_target_time: float,
     tail_lane: float,
     tail_size: float,
-    tail_target_time: float,
-    target_time: float,
-    fraction: float | None = None,
-):
-    eased_frac = (
-        get_attach_eased_frac(ease_type, head_target_time, tail_target_time, target_time)
-        if fraction is None
-        else ease(ease_type, fraction)
-    )
+    eased_frac: float,
+) -> tuple[float, float]:
     lane = lerp(head_lane, tail_lane, eased_frac)
     size = max(0.0, lerp(head_size, tail_size, eased_frac))
     return lane, size

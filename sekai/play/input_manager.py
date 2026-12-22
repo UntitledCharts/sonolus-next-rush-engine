@@ -297,15 +297,14 @@ def has_priority_tap(touch: Touch, beat: float, query: TapPriorityQuery | None =
 
 def preassign_releases():
     active = note.NoteMemory.active_release_input_notes
-    if len(active) == 0 or not any(
-        processed_touches()[i].ended for i in range(min(INPUT_SLOTS, len(processed_touches())))
-    ):
+    touch_count = min(INPUT_SLOTS, len(processed_touches()))
+    if len(active) == 0 or not any(processed_touches()[i].ended for i in range(touch_count)):
         return
     sort_input_notes(active)
 
     input_assigned = +Array[bool, Dim[INPUT_SLOTS]]
-    for i in range(INPUT_SLOTS):
-        if i >= len(processed_touches()) or not processed_touches()[i].ended:
+    for i in range(touch_count):
+        if not processed_touches()[i].ended:
             input_assigned[i] = True
 
     scores = +Array[float, Dim[INPUT_SLOTS]]
@@ -313,12 +312,12 @@ def preassign_releases():
     candidates = alloc(InputCandidates)
     shortlisted = _prepare_release_candidates(active, candidates)
 
-    for _ in range(INPUT_SLOTS):
-        for i in range(INPUT_SLOTS):
+    for _ in range(touch_count):
+        for i in range(touch_count):
             scores[i] = 0.0
             preferred[i] = -1
 
-        for i in range(INPUT_SLOTS):
+        for i in range(touch_count):
             if input_assigned[i]:
                 continue
             if shortlisted:
@@ -350,12 +349,12 @@ def preassign_releases():
                     preferred[i] = note_i
 
         any_assigned = False
-        for i in range(INPUT_SLOTS):
+        for i in range(touch_count):
             note_i = preferred[i]
             if note_i < 0:
                 continue
             is_best = True
-            for j in range(INPUT_SLOTS):
+            for j in range(touch_count):
                 if j == i or preferred[j] != note_i:
                     continue
                 if scores[j] > scores[i] or (scores[j] == scores[i] and j < i):

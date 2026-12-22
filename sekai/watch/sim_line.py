@@ -12,7 +12,6 @@ from sekai.lib.timescale_consumer import (
     note_visibility_end,
     register_note_group_window,
     register_progress_consumer,
-    segment_visual_spawn_time,
 )
 from sekai.watch.note import WatchBaseNote
 
@@ -23,6 +22,8 @@ class WatchSimLine(WatchArchetype):
     left_ref: EntityRef[WatchBaseNote] = imported(name="left")
     right_ref: EntityRef[WatchBaseNote] = imported(name="right")
 
+    shared_stage_transform: bool = entity_data()
+    shared_progress: bool = entity_data()
     left_trajectory_first: TrajectoryCache = entity_memory()
     left_trajectory_second: TrajectoryCache = entity_memory()
     right_trajectory_first: TrajectoryCache = entity_memory()
@@ -44,13 +45,8 @@ class WatchSimLine(WatchArchetype):
         visibility_end = min(note_visibility_end(self.left), note_visibility_end(self.right))
         if visibility_end <= MIN_START_TIME:
             return
-        start_time = min(
-            self.left.scheduled_spawn_time,
-            self.right.scheduled_spawn_time,
-            segment_visual_spawn_time(
-                self.left, self.right, min(self.left.target_time, self.right.target_time, visibility_end)
-            ),
-        )
+        # A line fades out at a progress difference of one, before it can span the approach.
+        start_time = min(self.left.scheduled_spawn_time, self.right.scheduled_spawn_time)
         if start_time == inf or start_time >= visibility_end:
             return
         self.end_time = min(self.left.despawn_time(), self.right.despawn_time(), self.left.target_time, visibility_end)
@@ -58,7 +54,20 @@ class WatchSimLine(WatchArchetype):
         self.right.extend_stage_windows(start_time - 1.0, self.end_time + 1.0)
 
         register_progress_consumer(self.left)
-        register_progress_consumer(self.right)
+        left, right = self.left, self.right
+        self.shared_stage_transform = (
+            not left.is_attached
+            and not right.is_attached
+            and left.stage_ref.index == right.stage_ref.index
+            and left.elevation == right.elevation
+        )
+        self.shared_progress = (
+            self.shared_stage_transform
+            and left.target_time == right.target_time
+            and left.timescale_group.index == right.timescale_group.index
+        )
+        if not self.shared_progress:
+            register_progress_consumer(right)
         register_note_group_window(self.left, start_time, self.end_time)
         register_note_group_window(self.right, start_time, self.end_time)
         self.start_time = start_time

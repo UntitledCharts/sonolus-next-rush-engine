@@ -107,11 +107,11 @@ from sekai.lib.timescale import (
     TargetPosition,
     TrajectoryCache,
     group_hide_notes,
-    locate_target,
 )
 from sekai.lib.timescale_consumer import (
     FrameProgress,
     note_visual_progress,
+    prepare_note_timescale,
     prepare_note_visual_times,
     publish_note_progress,
     register_note_group_window,
@@ -172,6 +172,7 @@ class BaseNote(PlayArchetype):
     perfect_window_end: float = entity_memory()
     input_interval: Interval = entity_data()
     unadjusted_input_interval: Interval = entity_data()
+    attach_frac: float = entity_data()
     attach_eased_frac: float = entity_data()
 
     # The id of the tap consumed by this note, or the touch that released a release note.
@@ -267,7 +268,7 @@ class BaseNote(PlayArchetype):
         # Resolve geometry afterward, including anchors whose own callback runs later.
         if self.data_init_done >= 2:
             return
-        self.target_position = locate_target(self.timescale_group, self.target_time)
+        prepare_note_timescale(self)
 
         if self.stage_ref.index > 0:
             self.rel_lane = self.lane
@@ -300,17 +301,13 @@ class BaseNote(PlayArchetype):
             attach_head.init_geometry()
             attach_tail.init_geometry()
             self.connector_ease = attach_head.connector_ease
-            self.attach_eased_frac = ease(self.connector_ease, self.head_ease_frac)
+            self.prepare_attachment()
             lane, size = get_attach_params(
-                ease_type=attach_head.connector_ease,
                 head_lane=attach_head._basic_visual_lane_at(self.target_time),
                 head_size=attach_head.size,
-                head_target_time=attach_head.target_time,
                 tail_lane=attach_tail._basic_visual_lane_at(self.target_time),
                 tail_size=attach_tail.size,
-                tail_target_time=attach_tail.target_time,
-                target_time=self.target_time,
-                fraction=self.head_ease_frac,
+                eased_frac=self.attach_eased_frac,
             )
             self.lane = lane
             self.size = size
@@ -1300,7 +1297,7 @@ class BaseNote(PlayArchetype):
                 result.transform @= blend_stage_transform(
                     head_geometry.transform,
                     tail_geometry.transform,
-                    ease(self.connector_ease, self.head_ease_frac),
+                    self.attach_eased_frac,
                 )
         else:
             result @= self._basic_input_geometry(context)
@@ -1648,7 +1645,7 @@ class BaseNote(PlayArchetype):
                 result @= blend_stage_transform(
                     head._basic_stage_transform_at(t),
                     tail._basic_stage_transform_at(t),
-                    ease(self.connector_ease, self.head_ease_frac),
+                    self.attach_eased_frac,
                 )
         else:
             result @= self._basic_stage_transform_at(t)
@@ -1687,41 +1684,27 @@ class BaseNote(PlayArchetype):
     def has_time_attachment(self) -> bool:
         return self.is_attached and self.attach_head_ref.get().beat != self.attach_tail_ref.get().beat
 
+    def prepare_attachment(self):
+        head, tail = self.attach_head_ref.get(), self.attach_tail_ref.get()
+        self.attach_frac = get_attach_frac_for_note(
+            head.beat,
+            tail.beat,
+            head.target_time,
+            tail.target_time,
+            self.target_time,
+            head.elevation,
+            tail.elevation,
+            self.elevation,
+        )
+        self.attach_eased_frac = ease(self.connector_ease, self.attach_frac)
+
     @property
     def head_ease_frac(self) -> float:
-        if self.is_attached:
-            head = self.attach_head_ref.get()
-            tail = self.attach_tail_ref.get()
-            return get_attach_frac_for_note(
-                head.beat,
-                tail.beat,
-                head.target_time,
-                tail.target_time,
-                self.target_time,
-                head.elevation,
-                tail.elevation,
-                self.elevation,
-            )
-        else:
-            return 0.0
+        return self.attach_frac if self.is_attached else 0.0
 
     @property
     def tail_ease_frac(self) -> float:
-        if self.is_attached:
-            head = self.attach_head_ref.get()
-            tail = self.attach_tail_ref.get()
-            return get_attach_frac_for_note(
-                head.beat,
-                tail.beat,
-                head.target_time,
-                tail.target_time,
-                self.target_time,
-                head.elevation,
-                tail.elevation,
-                self.elevation,
-            )
-        else:
-            return 1.0
+        return self.attach_frac if self.is_attached else 1.0
 
     @property
     def effective_attach_head(self) -> BaseNote:

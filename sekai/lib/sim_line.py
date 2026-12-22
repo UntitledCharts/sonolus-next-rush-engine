@@ -31,10 +31,12 @@ def sim_line_visible(left_visual_progress: float, right_visual_progress: float) 
 
 
 def draw_sim_line(line: Any, now: float):
-    if group_hide_notes(line.left.timescale_group) or group_hide_notes(line.right.timescale_group):
+    if group_hide_notes(line.left.timescale_group) or (
+        not line.shared_progress and group_hide_notes(line.right.timescale_group)
+    ):
         return
     left_alpha = line.left.visual_note_alpha
-    right_alpha = line.right.visual_note_alpha
+    right_alpha = left_alpha if line.shared_stage_transform else line.right.visual_note_alpha
     if left_alpha <= 0 or right_alpha <= 0:
         return
     left_lane, left_size = line.left.visual_extents
@@ -42,18 +44,24 @@ def draw_sim_line(line: Any, now: float):
     if left_size <= 0 or right_size <= 0:
         return
     left_visual_progress = note_visual_progress(line.left, line.left_trajectory_first, line.left_trajectory_second, now)
-    right_visual_progress = note_visual_progress(
-        line.right, line.right_trajectory_first, line.right_trajectory_second, now
+    right_visual_progress = (
+        left_visual_progress
+        if line.shared_progress
+        else note_visual_progress(line.right, line.right_trajectory_first, line.right_trajectory_second, now)
     )
     # Skip the stage transforms for lines that will not be drawn.
     if not sim_line_visible(left_visual_progress, right_visual_progress):
+        return
+    if abs(left_visual_progress - right_visual_progress) >= 1:
         return
     left_transform = +StageScreenTransform
     right_transform = +StageScreenTransform
     # Notes without a stage transform draw with the identity, as in BaseNote.
     if line.left.has_stage_transform() or line.right.has_stage_transform():
         left_transform @= line.left.visual_stage_transform().to_screen_transform()
-        right_transform @= line.right.visual_stage_transform().to_screen_transform()
+        right_transform @= (
+            left_transform if line.shared_stage_transform else line.right.visual_stage_transform().to_screen_transform()
+        )
     else:
         left_transform @= IDENTITY_STAGE_SCREEN_TRANSFORM
         right_transform @= IDENTITY_STAGE_SCREEN_TRANSFORM
@@ -94,7 +102,7 @@ def _draw_visible_line(
         adj_left_lane = left_lane
         adj_right_lane = right_lane
     adj_left_travel = approach(adj_left_progress)
-    adj_right_travel = approach(adj_right_progress)
+    adj_right_travel = adj_left_travel if adj_left_progress == adj_right_progress else approach(adj_right_progress)
     layout = layout_sim_line(
         adj_left_lane,
         adj_left_travel,
