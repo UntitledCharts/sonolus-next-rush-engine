@@ -471,8 +471,9 @@ TRACE_FLICK_CRITICAL_WINDOW = frames_to_window((6.5, 7.5), None, None, None)
 SLIDE_END_NORMAL_WINDOW = frames_to_window((3.5, 4), (6.5, 8), (7.5, 8.5), None)
 SLIDE_END_CRITICAL_WINDOW = frames_to_window((3.5, 4), (6.5, 8), (7.5, 8.5), None)
 
-SLIDE_END_TRACE_NORMAL_WINDOW = frames_to_window((6.5, 8), None, None, None)
-SLIDE_END_TRACE_CRITICAL_WINDOW = frames_to_window((6.5, 8), None, None, None)
+# Plain traces test current time minus target against (-after, before).
+SLIDE_END_TRACE_NORMAL_WINDOW = frames_to_window((8, 6.5), None, None, None)
+SLIDE_END_TRACE_CRITICAL_WINDOW = frames_to_window((8, 6.5), None, None, None)
 
 SLIDE_END_FLICK_NORMAL_WINDOW = frames_to_window((3.5, 4), (6.5, 8), (7.5, 8.5), None)
 SLIDE_END_FLICK_CRITICAL_WINDOW = frames_to_window((3.5, 4), (6.5, 8), (7.5, 8.5), None)

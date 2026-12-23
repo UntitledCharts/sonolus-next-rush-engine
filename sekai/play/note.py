@@ -14,7 +14,7 @@ from sonolus.script.archetype import (
     imported,
     shared_memory,
 )
-from sonolus.script.array import Array, Dim
+from sonolus.script.array import Dim
 from sonolus.script.bucket import Bucket, Judgment
 from sonolus.script.containers import VarArray
 from sonolus.script.globals import level_memory
@@ -126,6 +126,14 @@ DEFAULT_BEST_TOUCH_TIME = -1e8
 JUDGMENT_LAST_TIME = 8.5 / 60
 
 
+def has_flick_motion(touch: Touch, frame_duration: float) -> bool:
+    # Touch.speed can reflect a different sampling interval than the frame delta.
+    if touch.started:
+        return False
+    distance = Layout.flick_speed_threshold * (frame_duration if frame_duration > 0 else 1 / 60)
+    return touch.delta.dot(touch.delta) > distance * distance
+
+
 class BaseNote(PlayArchetype):
     beat: StandardImport.BEAT
     timescale_group: StandardImport.TIMESCALE_GROUP
@@ -194,12 +202,9 @@ class BaseNote(PlayArchetype):
 
     count: int = shared_memory()
 
-    # For trace early touches
+    trace_touched: bool = entity_memory()
     best_touch_time: float = entity_memory()
     best_touch_matches_direction: bool = entity_memory()
-
-    best_touch_id: int = entity_memory()
-    touch_survived_to_target: bool = entity_memory()
 
     should_play_hit_effects: bool = entity_memory()
     sprite_set: NoteSpriteSet = entity_memory()
@@ -292,8 +297,6 @@ class BaseNote(PlayArchetype):
 
         self.best_touch_time = DEFAULT_BEST_TOUCH_TIME
         self.active_connector_info.last_damage_input_time = DEFAULT_BEST_TOUCH_TIME
-        self.best_touch_id = -1
-        self.touch_survived_to_target = False
 
         if self.is_attached:
             attach_head = self.attach_head_ref.get()
@@ -393,7 +396,7 @@ class BaseNote(PlayArchetype):
                         return
                 self.tick_pending = True
             return
-        if self.is_trace and self.best_touch_matches_direction and offset_adjusted_time() >= self.target_time:
+        if self.trace_touched and offset_adjusted_time() >= self.target_time:
             self.complete()
             return
         if self.is_scored and self.uses_frame_miss:
@@ -414,7 +417,8 @@ class BaseNote(PlayArchetype):
                 if self.is_tail:
                     self.slide_end_input = False
                 self.late_miss_pending = True
-                return
+                if self.kind not in (NoteKind.NORM_TAP, NoteKind.CRIT_TAP):
+                    return
         if (
             (self.is_trace_flick or self.is_slide_end_flick)
             and offset_adjusted_time() >= self.target_time
@@ -434,7 +438,16 @@ class BaseNote(PlayArchetype):
             else:
                 self.judge(self.best_touch_time, wrong_way=True)
             return
-        if self.is_scored and time() in self.input_interval and self.captured_touch_id == 0:
+        # A frame can straddle the end of the tap window. The allocator still
+        # checks the exact onset, including on the last frame before a miss.
+        if (
+            self.is_scored
+            and self.captured_touch_id == 0
+            and (
+                time() in self.input_interval
+                or (self.kind in (NoteKind.NORM_TAP, NoteKind.CRIT_TAP) and time() > self.input_interval.end)
+            )
+        ):
             if has_tap_input(self.kind) or self.is_trace_flick:
                 NoteMemory.active_tap_input_notes.append(self.ref())
             elif has_release_input(self.kind) and (
@@ -452,7 +465,7 @@ class BaseNote(PlayArchetype):
             return
         if self.pending_despawn:
             return
-        if self.late_miss_pending:
+        if self.late_miss_pending and self.kind not in (NoteKind.NORM_TAP, NoteKind.CRIT_TAP):
             return
         if time() < self.input_interval.start:
             return
@@ -628,10 +641,15 @@ class BaseNote(PlayArchetype):
             head @= self.attach_head_ref.get().tick_head_ref
         else:
             head @= self.tick_head_ref
+        if head.index <= 0:
+            head @= self.active_head_ref
         tail = self.connector_tick_tail()
         if tail.index > 0:
             end = tail.get()
             if self.kind == NoteKind.HIDE_TICK:
+                if self.tick_pending and end.slide_end_input:
+                    self.complete_tick()
+                    return
                 end_frame = end.slide_end_frame
                 if end_frame == 0 and (
                     end.is_despawned
@@ -654,7 +672,11 @@ class BaseNote(PlayArchetype):
                 return
         if self.tick_pending and head.index > 0:
             info = head.get().active_connector_info
-            if info.is_active and is_fake_active_connector(info.connector_kind):
+            # The slide manager runs after note touch callbacks. A valid hold
+            # (including a lift this frame) judges all pending points on the slide.
+            if (info.hold_input_frame > 0 and info.hold_input_frame == input_manager.InputState.frame) or (
+                info.is_active and is_fake_active_connector(info.connector_kind)
+            ):
                 self.complete_tick()
 
     def connector_tick_input_bounds(self) -> Quad:
@@ -720,17 +742,6 @@ class BaseNote(PlayArchetype):
         )
 
     @property
-    def is_trace(self) -> bool:
-        return self.kind in (
-            NoteKind.NORM_TRACE,
-            NoteKind.CRIT_TRACE,
-            NoteKind.NORM_HEAD_TRACE,
-            NoteKind.CRIT_HEAD_TRACE,
-            NoteKind.NORM_TAIL_TRACE,
-            NoteKind.CRIT_TAIL_TRACE,
-        )
-
-    @property
     def is_slide_end_flick(self) -> bool:
         return self.kind in (
             NoteKind.NORM_TAIL_FLICK,
@@ -764,40 +775,12 @@ class BaseNote(PlayArchetype):
         )
 
     def should_do_delayed_trigger(self) -> bool:
-        if self.is_trace_flick or self.is_slide_end_flick:
+        if self.best_touch_time == DEFAULT_BEST_TOUCH_TIME:
             return False
         # Don't trigger if the previous frame was before the target time.
         # This gives the regular touch handling a chance to trigger on time the first time we pass the target time.
         if offset_adjusted_time() - delta_time() <= self.target_time and time() < self.input_interval.end:
             return False
-
-        # Don't trigger if we never had a touch recorded.
-        if self.best_touch_time == DEFAULT_BEST_TOUCH_TIME:
-            return False
-
-        if self.is_trace or self.is_trace_flick or self.is_slide_end_flick:
-            if self.is_slide_end_flick and self.best_touch_id != -1:
-                has_ongoing_touch = any(
-                    t.id == self.best_touch_id and not t.ended for t in input_manager.processed_touches()
-                )
-                if has_ongoing_touch:
-                    return False
-
-            if self.best_touch_matches_direction:
-                return True
-
-            if self.best_touch_id > 0:
-                last_resolved_time = NoteMemory.flick_resolved_times[self.best_touch_id % 32]
-                if last_resolved_time > self.target_time:
-                    return True
-                has_ongoing_touch = any(
-                    t.id == self.best_touch_id and not t.ended for t in input_manager.processed_touches()
-                )
-                return not has_ongoing_touch
-            else:
-                return False
-
-        # The following is the code for next sekai.
 
         # Give until the end of the perfect window to give a right-way touch if we've only had wrong-way touches.
         # After that, wrong-way has no impact anyway.
@@ -859,12 +842,8 @@ class BaseNote(PlayArchetype):
             )
 
     def handle_tap_input(self):
-        if time() > self.input_interval.end:
-            return
-        if self.captured_touch_id == 0:
-            return
-        touch = next(tap for tap in input_manager.processed_touches() if tap.id == self.captured_touch_id)
-        self.judge(touch.start_time)
+        if self.captured_touch_id != 0:
+            self.judge(self.captured_touch_time)
 
     def handle_release_input(self):
         if time() > self.input_interval.end:
@@ -889,16 +868,14 @@ class BaseNote(PlayArchetype):
         self.flick_touch_ids.append(touch.id)
         return len(self.flick_touch_ids) - 1
 
-    def record_flick_motion(self, touch: Touch, index: int) -> bool:
-        if touch.speed < Layout.flick_speed_threshold:
-            return False
+    def store_flick_motion(self, touch: Touch, index: int) -> bool:
         correct = self.check_direction_matches(touch.delta.angle)
         shift = 4**index
         previous = self.flick_touch_states // shift % 4
         self.flick_touch_states += ((2 if correct else 1) - previous) * shift
         if correct:
             self.best_touch_matches_direction = True
-        return True
+        return correct
 
     def finish_flick(self, actual_time: float) -> bool:
         has_motion = False
@@ -922,9 +899,13 @@ class BaseNote(PlayArchetype):
             index = self.flick_touch_index(touch)
             if touch.started:
                 if (
-                    self.unadjusted_input_interval.start < touch.time < self.unadjusted_input_interval.end
+                    self.unadjusted_input_interval.start < touch.start_time < self.unadjusted_input_interval.end
                     and self.hitbox.bounds.contains_point(touch.position)
                 ):
+                    if touch.id != self.captured_touch_id and any(
+                        ref.get().captured_touch_id == touch.id for ref in NoteMemory.active_tap_input_notes
+                    ):
+                        continue
                     self.register_flick_touch(touch)
                     input_manager.disallow_empty(touch)
                     if not is_head(self.kind):
@@ -935,64 +916,53 @@ class BaseNote(PlayArchetype):
             input_manager.disallow_empty(touch)
             if not is_head(self.kind):
                 input_manager.record_note_input(touch)
-            if self.record_flick_motion(touch, index):
+            if has_flick_motion(touch, delta_time()):
+                self.store_flick_motion(touch, index)
                 self.finish_flick(touch.time)
                 return
 
     def handle_trace_input(self):
         if not self.input_interval.start < time() < self.input_interval.end:
             return
-        if self.should_do_delayed_trigger():
-            return
-        has_touch = False
+        # Stationary touches can keep an old event timestamp. Use the frame clock
+        # and latch an early contact even if the finger lifts before the note.
         touches = input_manager.processed_touches()
         for i in range(len(touches) - 1, -1, -1):
             touch = touches[i]
-            if (
-                self.kind in (NoteKind.NORM_TAIL_FLICK, NoteKind.CRIT_TAIL_FLICK)
-                and touch.started
-                and touch.id != self.captured_touch_id
-            ):
-                continue
-            if not self.check_touch_is_eligible_for_trace(touch):
+            if not self.hitbox.bounds.contains_point(touch.position):
                 continue
             input_manager.disallow_empty(touch)
-            has_touch = True
-            break
-        if not has_touch:
+            if offset_adjusted_time() >= self.target_time:
+                self.complete()
+            else:
+                self.trace_touched = True
+                input_manager.record_note_input(touch)
+                if self.is_tail:
+                    self.slide_end_input = True
             return
-        if offset_adjusted_time() >= self.target_time:
-            self.complete()
-        else:
-            self.best_touch_time = offset_adjusted_time()
-            self.best_touch_matches_direction = True
-            if self.is_tail:
-                self.slide_end_input = True
 
     def handle_trace_flick_input(self):
         for touch in input_manager.processed_touches():
             index = self.flick_touch_index(touch)
-            if index < 0:
-                if not (
-                    self.unadjusted_input_interval.start < touch.time < self.unadjusted_input_interval.end
-                    and self.hitbox.bounds.contains_point(touch.position)
-                ):
-                    continue
-                index = self.register_flick_touch(touch)
-                if index < 0:
-                    continue
+            if index < 0 and not (
+                self.unadjusted_input_interval.start < touch.time < self.unadjusted_input_interval.end
+                and self.hitbox.bounds.contains_point(touch.position)
+            ):
+                continue
             input_manager.disallow_empty(touch)
             if self.is_slide_end_flick:
                 self.slide_end_input = True
-            if not self.is_slide_end_flick and not is_head(self.kind):
+            elif not is_head(self.kind):
                 input_manager.record_note_input(touch)
             self.last_flick_input_frame = input_manager.InputState.frame
-            moved = self.record_flick_motion(touch, index)
-            if (
-                moved
-                and self.check_direction_matches(touch.delta.angle)
-                and touch.time >= self.target_time + JUST_PERFECT_HALF
-            ):
+            # Weak contact counts as input, but cannot bypass the next lane check.
+            if not has_flick_motion(touch, delta_time()):
+                continue
+            if index < 0:
+                index = self.register_flick_touch(touch)
+                if index < 0:
+                    continue
+            if self.store_flick_motion(touch, index) and touch.time >= self.target_time + JUST_PERFECT_HALF:
                 self.finish_flick(touch.time)
                 return
 
@@ -1141,31 +1111,6 @@ class BaseNote(PlayArchetype):
                 pass
             case _:
                 assert_never(kind)
-
-    def check_touch_touch_is_eligible_for_flick(self, touch: Touch) -> bool:
-        if touch.start_time < self.captured_touch_time or touch.speed < Layout.flick_speed_threshold:
-            return False
-        is_captured = self.captured_touch_id != 0 and touch.id == self.captured_touch_id
-        return (
-            is_captured
-            or self.hitbox.bounds.contains_point(touch.position)
-            or self.hitbox.bounds.contains_point(touch.prev_position)
-        )
-
-    def check_touch_is_eligible_for_trace(self, touch: Touch) -> bool:
-        # Note that this does not check the time, since time may not be updated if the touch is stationary.
-        is_captured = self.best_touch_id != -1 and touch.id == self.best_touch_id
-        return is_captured or self.hitbox.bounds.contains_point(touch.position)
-
-    def check_touch_is_eligible_for_trace_flick(self, touch: Touch) -> bool:
-        if touch.time < self.unadjusted_input_interval.start or touch.speed < Layout.flick_speed_threshold:
-            return False
-        is_captured = self.best_touch_id != -1 and touch.id == self.best_touch_id
-        return (
-            is_captured
-            or self.hitbox.bounds.contains_point(touch.position)
-            or self.hitbox.bounds.contains_point(touch.prev_position)
-        )
 
     def check_direction_matches(self, angle: float) -> bool:
         leniency = pi / 2
@@ -1808,7 +1753,6 @@ def compute_slide_input_bounds(ease_type: EaseType, head: BaseNote, tail: BaseNo
 class NoteMemory:
     active_tap_input_notes: VarArray[EntityRef[BaseNote], Dim[256]]
     active_release_input_notes: VarArray[EntityRef[BaseNote], Dim[256]]
-    flick_resolved_times: Array[float, Dim[32]]
 
 
 NormalTapNote = BaseNote.derive(archetype_names.NORMAL_TAP_NOTE, is_scored=True, key=NoteKind.NORM_TAP)

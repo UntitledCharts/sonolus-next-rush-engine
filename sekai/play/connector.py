@@ -732,8 +732,7 @@ class SlideManager(PlayArchetype):
                 if not touch.ended:
                     if ended >= 0:
                         input_manager.disallow_empty(touches[ended])
-                    else:
-                        input_manager.disallow_empty(touch)
+                    input_manager.disallow_empty(touch)
                     return True
                 if ended < 0:
                     ended = index

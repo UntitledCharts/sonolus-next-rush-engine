@@ -12,7 +12,7 @@ from sonolus.script.values import alloc
 from sekai.lib import archetype_names
 from sekai.lib.buckets import SLIDE_END_LOCKOUT_DURATION
 from sekai.lib.layout import DynamicLayout, Layout, segment_closeness_score, stage_aspect_ratio_locked
-from sekai.lib.note import get_note_window, is_head
+from sekai.lib.note import NoteKind, get_note_window, is_head
 from sekai.lib.options import Options
 from sekai.play import note
 from sekai.play.input_index import INPUT_CANDIDATE_TOUCHES, InputCandidates, TapPriorityQuery, sort_input_notes
@@ -30,13 +30,13 @@ def tap_center_score(touch, target) -> float:
 
 
 def tap_has_high_accuracy(touch, target) -> bool:
-    return touch.time - target.target_time in get_note_window(target.kind, False).great
+    return touch.start_time - target.target_time in get_note_window(target.kind, False).great
 
 
 def tap_input_is_eligible(touch, target) -> bool:
     return (
         target.captured_touch_id == 0
-        and target.unadjusted_input_interval.start < touch.time < target.unadjusted_input_interval.end
+        and target.unadjusted_input_interval.start < touch.start_time < target.unadjusted_input_interval.end
         and target.hitbox.bounds.contains_point(touch.position)
     )
 
@@ -95,7 +95,8 @@ class InputState:
     disallowed_empty_touches: ArraySet[int, Dim[32]]
     recent_note_input_times: ArrayMap[int, float, Dim[32]]
     last_empty_frame: int
-    last_empty_lanes: ArrayMap[int, EmptyInputLane, Dim[32]]
+    empty_slots: ArrayMap[int, int, Dim[32]]
+    last_empty_lanes: Array[EmptyInputLane, Dim[32]]
 
 
 def preprocess_touches():
@@ -136,16 +137,16 @@ def is_allowed_empty(touch: Touch) -> bool:
 
 
 def register_empty_input(touch: Touch, lane_index: int, stage_index: int = 0) -> bool:
-    if not touch.started and InputState.last_empty_frame < InputState.frame - 1:
+    if not touch.started and (InputState.last_empty_frame == 0 or InputState.last_empty_frame < InputState.frame - 1):
         return False
     InputState.last_empty_frame = InputState.frame
-    lanes = InputState.last_empty_lanes
-    changed_lane = lane_index != 0
-    if not touch.started and touch.id in lanes:
-        last_lane = lanes[touch.id]
-        changed_lane = last_lane.stage_index != stage_index or last_lane.lane_index != lane_index
-    lanes[touch.id] = EmptyInputLane(stage_index=stage_index, lane_index=lane_index)
-    return touch.started or changed_lane
+    slot = InputState.empty_slots[touch.id]
+    last_lane = InputState.last_empty_lanes[slot]
+    if not touch.started and last_lane.stage_index == stage_index and last_lane.lane_index == lane_index:
+        return False
+    last_lane.stage_index = stage_index
+    last_lane.lane_index = lane_index
+    return True
 
 
 def is_allowed_release(touch: Touch, target) -> bool:
@@ -174,23 +175,47 @@ class InputManager(PlayArchetype):
         preassign_releases()
 
 
+def update_empty_slots():
+    # Sonolus exposes contact IDs, not hardware finger slots. Keep ongoing
+    # contacts in place before assigning the lowest free slots to new ones.
+    # Even contacts used by notes occupy slots, but only empty taps update lanes.
+    contacts = processed_touches()
+    slots = InputState.empty_slots
+    if len(contacts) == 0:
+        slots.clear()
+        return
+    if len(contacts) == len(slots) and all(not t.started and t.id in slots for t in contacts):
+        return
+
+    occupied = +Array[bool, Dim[32]]
+    previous = +slots
+    slots.clear()
+    for touch in contacts:
+        if not touch.started and touch.id in previous:
+            slot = previous[touch.id]
+            slots[touch.id] = slot
+            occupied[slot] = True
+    free = 0
+    for touch in contacts:
+        if touch.id not in slots:
+            while occupied[free]:
+                free += 1
+            slots[touch.id] = free
+            free += 1
+
+
 def update_input_state():
-    if len(InputState.recent_note_input_times) == 0 and len(InputState.last_empty_lanes) == 0:
+    update_empty_slots()
+    if len(InputState.recent_note_input_times) == 0:
         return
     if len(processed_touches()) == 0:
         InputState.recent_note_input_times.clear()
-        InputState.last_empty_lanes.clear()
         return
     old_recent_note_input_times = +InputState.recent_note_input_times
-    old_empty_lanes = +InputState.last_empty_lanes
     InputState.recent_note_input_times.clear()
-    InputState.last_empty_lanes.clear()
     for touch in processed_touches():
-        if not touch.started:
-            if touch.id in old_recent_note_input_times:
-                InputState.recent_note_input_times[touch.id] = old_recent_note_input_times[touch.id]
-            if touch.id in old_empty_lanes:
-                InputState.last_empty_lanes[touch.id] = old_empty_lanes[touch.id]
+        if not touch.started and touch.id in old_recent_note_input_times:
+            InputState.recent_note_input_times[touch.id] = old_recent_note_input_times[touch.id]
 
 
 def _prepare_release_candidates(active, candidates: InputCandidates) -> bool:
@@ -231,6 +256,52 @@ def _prepare_release_candidates(active, candidates: InputCandidates) -> bool:
     return True
 
 
+class TapChoices(Record):
+    # Only isolated pairs of ordinary taps use the two-input rule.
+    first: int
+    second: int
+    peer: int
+    blocked: bool
+
+    def offer(self, index: int, kind: NoteKind):
+        if self.second >= 0 or kind not in (NoteKind.NORM_TAP, NoteKind.CRIT_TAP):
+            self.blocked = True
+        elif self.first < 0:
+            self.first = index
+        else:
+            self.second = index
+
+    def link(self, other: int):
+        if self.peer >= 0 and self.peer != other:
+            self.blocked = True
+        self.peer = other
+
+
+def split_tap_pairs(active, choices, owners, touch_count: int):
+    for i in range(touch_count):
+        left = choices[i]
+        j = left.peer
+        if j <= i or left.blocked:
+            continue
+        right = choices[j]
+        if right.blocked or right.peer != i or processed_touches()[i].id == processed_touches()[j].id:
+            continue
+
+        # Keep a sole candidate for the touch that has no alternative.
+        if left.second < 0:
+            if right.second >= 0:
+                owners[left.first] = i
+        elif right.second < 0:
+            owners[right.first] = j
+        elif left.first == right.first and left.second == right.second:
+            # Both lists are in chart order. The first candidate's distance
+            # decides the split. Scores are negated squared distances.
+            first = active[left.first].get()
+            swap = tap_center_score(processed_touches()[i], first) > tap_center_score(processed_touches()[j], first)
+            owners[left.first] = j if swap else i
+            owners[left.second] = i if swap else j
+
+
 def preassign_taps():
     active = note.NoteMemory.active_tap_input_notes
     if len(active) == 0 or not any(
@@ -242,8 +313,16 @@ def preassign_taps():
     owners = alloc(Array[int, Dim[256]])
     touch_count = min(INPUT_SLOTS, len(processed_touches()))
     recent_inputs = alloc(Array[bool, Dim[INPUT_SLOTS]])
+    choices = alloc(Array[TapChoices, Dim[INPUT_SLOTS]])
+    starts = 0
     for i in range(touch_count):
         recent_inputs[i] = False
+        if processed_touches()[i].started:
+            starts += 1
+    pairable = starts >= 2 and len(active) >= 2
+    if pairable:
+        for i in range(touch_count):
+            choices[i] @= TapChoices(-1, -1, -1, False)
     for note_i in range(len(active)):
         owners[note_i] = -1
         target = active[note_i].get()
@@ -252,12 +331,21 @@ def preassign_taps():
             touch = processed_touches()[i]
             if not touch.started or not tap_input_is_eligible(touch, target):
                 continue
+            if pairable:
+                choices[i].offer(note_i, target.kind)
+                previous = owners[note_i]
+                if previous >= 0:
+                    choices[previous].link(i)
+                    choices[i].link(previous)
             if not is_head(target.kind):
                 recent_inputs[i] = True
             score = tap_center_score(touch, target)
             if owners[note_i] == -1 or score > best_score:
                 owners[note_i] = i
                 best_score = score
+
+    if pairable:
+        split_tap_pairs(active, choices, owners, touch_count)
 
     preferred = alloc(Array[int, Dim[INPUT_SLOTS]])
     for i in range(touch_count):
@@ -275,7 +363,7 @@ def preassign_taps():
         touch = processed_touches()[i]
         disallow_empty(touch)
         target.captured_touch_id = touch.id
-        target.captured_touch_time = min(touch.time, touch.start_time)
+        target.captured_touch_time = touch.start_time
 
 
 def has_priority_tap(touch: Touch, beat: float, query: TapPriorityQuery | None = None) -> bool:
@@ -288,7 +376,11 @@ def has_priority_tap(touch: Touch, beat: float, query: TapPriorityQuery | None =
                 query.has_candidates = True
         if target_note.is_trace_flick or target_note.beat != beat or target_note.captured_touch_id != 0:
             continue
-        if not target_note.unadjusted_input_interval.start < touch.time < target_note.unadjusted_input_interval.end:
+        if (
+            not target_note.unadjusted_input_interval.start
+            < touch.start_time
+            < target_note.unadjusted_input_interval.end
+        ):
             continue
         if target_note.hitbox.bounds.contains_point(touch.position):
             return True

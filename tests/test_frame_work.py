@@ -173,17 +173,19 @@ class FrameWorkTests(unittest.TestCase):
 
     def test_input_history_handles_idle_held_and_reused_touches(self):
         state = input_manager.InputState
-        with patch.object(input_manager, "processed_touches", side_effect=AssertionError("idle")):
-            input_manager.update_input_state()
+        input_manager.update_input_state()
+        assert len(state.empty_slots) == 0
         for key in (1, 2):
             state.recent_note_input_times[key] = 1.25
-            state.last_empty_lanes[key] = input_manager.EmptyInputLane(3, 4)
+            state.empty_slots[key] = key - 1
+            state.last_empty_lanes[key - 1] = input_manager.EmptyInputLane(3, 4)
         touches = [SimpleNamespace(id=1, started=False), SimpleNamespace(id=2, started=True)]
         with patch.object(input_manager, "processed_touches", return_value=touches):
             input_manager.update_input_state()
         assert state.recent_note_input_times[1] == 1.25
-        assert state.last_empty_lanes[1].lane_index == 4
+        assert state.empty_slots[1] == 0
         assert 2 not in state.recent_note_input_times
-        assert 2 not in state.last_empty_lanes
+        assert state.empty_slots[2] == 1
         input_manager.update_input_state()
-        assert len(state.recent_note_input_times) == len(state.last_empty_lanes) == 0
+        assert len(state.recent_note_input_times) == len(state.empty_slots) == 0
+        assert state.last_empty_lanes[1].lane_index == 4

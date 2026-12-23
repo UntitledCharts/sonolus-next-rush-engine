@@ -76,7 +76,9 @@ def reference_allocate(active, touches):
                 target = ref.get()
                 if (
                     target.captured_touch_id
-                    or not target.unadjusted_input_interval.start < touch.time < target.unadjusted_input_interval.end
+                    or not target.unadjusted_input_interval.start
+                    < touch.start_time
+                    < target.unadjusted_input_interval.end
                     or not target.hitbox.bounds.contains_point(touch.position)
                 ):
                     continue
@@ -87,6 +89,28 @@ def reference_allocate(active, touches):
         for i, row in enumerate(rows)
         if any(not is_head(active[index].get().kind) for index in row)
     ]
+    # Resolve isolated pairs from the full candidate sets before the distance pass.
+    eligible = [set(row) for row in rows]
+    for i, left in enumerate(eligible):
+        for j in range(i + 1, len(rows)):
+            right = eligible[j]
+            pair = left | right
+            if len(pair) != 2 or not left & right or touches[i].id == touches[j].id:
+                continue
+            if any(row & pair for k, row in enumerate(eligible) if k not in (i, j)):
+                continue
+            if any(active[n].get().kind not in (NoteKind.NORM_TAP, NoteKind.CRIT_TAP) for n in pair):
+                continue
+            a, b = sorted(pair)
+            if left == right:
+                target = active[a].get().hitbox.target
+                axis = (target.r - target.l).normalize_or_zero()
+                center = (target.r + target.l) / 2
+                if abs((touches[i].position - center).dot(axis)) < abs((touches[j].position - center).dot(axis)):
+                    a, b = b, a
+            elif a not in left or b not in right:
+                a, b = b, a
+            rows[i], rows[j] = [a], [b]
     for i in reversed(range(len(rows))):
         for j in reversed(range(i)):
             for index in list(reversed(rows[i])):
@@ -109,7 +133,9 @@ def reference_allocate(active, touches):
                 not other.get().is_trace_flick
                 and not other.get().captured_touch_id
                 and other.get().beat == active[index].get().beat
-                and other.get().unadjusted_input_interval.start < touch.time < other.get().unadjusted_input_interval.end
+                and other.get().unadjusted_input_interval.start
+                < touch.start_time
+                < other.get().unadjusted_input_interval.end
                 and other.get().hitbox.bounds.contains_point(touch.position)
                 for other in active
             )
@@ -127,8 +153,8 @@ def reference_allocate(active, touches):
                     scores.append(-(((touch.position - (segment.r + segment.l) / 2).dot(axis)) ** 2))
                 discard_first = scores[0] <= scores[1]
             else:
-                last_high = touch.time - last.target_time in get_note_window(last.kind, False).great
-                first_high = touch.time - first.target_time in get_note_window(first.kind, False).great
+                last_high = touch.start_time - last.target_time in get_note_window(last.kind, False).great
+                first_high = touch.start_time - first.target_time in get_note_window(first.kind, False).great
                 discard_first = last_high and not first_high
             candidates.pop(0 if discard_first else -1)
         if not candidates:
@@ -136,11 +162,62 @@ def reference_allocate(active, touches):
         target = active[candidates[0]].get()
         empty.append(touch.id)
         target.captured_touch_id = touch.id
-        target.captured_touch_time = min(touch.time, touch.start_time)
+        target.captured_touch_time = touch.start_time
     return empty, records
 
 
 class InputIndexTests(unittest.TestCase):
+    def test_overlapping_taps_split_by_candidates_before_distance_pruning(self):
+        with simulation_context():
+            for widths, starts, positions, second_time, second_kind, expected in (
+                ((1, 1), (1, 1.012), (0, 0), 1.03, NoteKind.NORM_TAP, (1, 2)),
+                ((1, 1), (1, 1.012), (0.1, 0), 1.03, NoteKind.CRIT_TAP, (1, 2)),
+                ((1, 1), (1, 1.012), (0, 0.1), 1.03, NoteKind.CRIT_TAP, (2, 1)),
+                ((1, 1), (1, 1), (0, 0), 1.03, NoteKind.NORM_TAP, (1, 2)),
+                ((1, 1), (1, 1.012), (0, 0), 1.11, NoteKind.NORM_TAP, (1, 2)),
+                ((1, 0.5), (1, 1.012), (0.75, 0), 1.03, NoteKind.NORM_TAP, (1, 2)),
+                ((1, 0.5), (1, 1.012), (0, 0.75), 1.03, NoteKind.NORM_TAP, (2, 1)),
+                ((0.5, 1), (1, 1.012), (0, 0.75), 1.03, NoteKind.NORM_TAP, (1, 2)),
+                ((0.5, 1), (1, 1.012), (0.75, 0), 1.03, NoteKind.NORM_TAP, (2, 1)),
+                ((1, 1), (1,), (0,), 1.03, NoteKind.NORM_TAP, (1, 0)),
+                ((1, 1), (1, 1.012), (0, 2), 1.03, NoteKind.NORM_TAP, (1, 0)),
+                ((1, 1), (1, 1.012), (0, 0), 1.15, NoteKind.NORM_TAP, (1, 0)),
+                ((1, 1), (1, 1.012), (0, 0), 1.03, NoteKind.NORM_HEAD_TAP, (1, 0)),
+                ((1, 1), (1, 1.012), (0, 0), 1.03, NoteKind.NORM_TRACE_FLICK, (1, 0)),
+            ):
+                specs = [
+                    {
+                        "beat": i,
+                        "target_time": t,
+                        "trace": kind == NoteKind.NORM_TRACE_FLICK,
+                        "captured": 0,
+                        "x": 0,
+                        "width": widths[i],
+                        "kind": kind,
+                        "interval": (t - 0.125, t + 0.125),
+                    }
+                    for i, (t, kind) in enumerate(((1, NoteKind.NORM_TAP), (second_time, second_kind)))
+                ]
+                active, registry = make_notes(specs)
+                touches = [
+                    SimpleNamespace(id=i + 1, started=True, time=1.015, start_time=t, position=Vec2(positions[i], 0))
+                    for i, t in enumerate(starts)
+                ]
+                with (
+                    patch.object(
+                        manager, "note", SimpleNamespace(NoteMemory=SimpleNamespace(active_tap_input_notes=active))
+                    ),
+                    patch.object(manager, "processed_touches", return_value=touches),
+                    patch.object(manager, "disallow_empty") as consumed,
+                    patch.object(manager, "record_note_input"),
+                ):
+                    manager.preassign_taps()
+                assert tuple(n.captured_touch_id for n in registry.values()) == expected
+                assert consumed.call_count == sum(bool(i) for i in expected)
+                for n in registry.values():
+                    if n.captured_touch_id:
+                        assert n.captured_touch_time == starts[n.captured_touch_id - 1]
+
     def test_sort_preserves_ties_for_sorted_reverse_and_shuffled_windows(self):
         rng = random.Random(1304)
         with simulation_context():
@@ -173,7 +250,7 @@ class InputIndexTests(unittest.TestCase):
                 for i in range(64)
             ]
             active, registry = make_notes(specs)
-            touch = SimpleNamespace(time=1, position=Vec2(0, 0))
+            touch = SimpleNamespace(time=1, start_time=1, position=Vec2(0, 0))
             with patch.object(
                 manager, "note", SimpleNamespace(NoteMemory=SimpleNamespace(active_tap_input_notes=active))
             ):
@@ -203,7 +280,7 @@ class InputIndexTests(unittest.TestCase):
                 for i in range(96)
             ]
             active, _ = make_notes(specs)
-            touch = SimpleNamespace(time=1, position=Vec2(0, 0))
+            touch = SimpleNamespace(time=1, start_time=1, position=Vec2(0, 0))
             with patch.object(
                 manager, "note", SimpleNamespace(NoteMemory=SimpleNamespace(active_tap_input_notes=active))
             ):
@@ -527,14 +604,16 @@ def run_fixture(probe, assign):
         touch.id = i + 1
         touch.started = probe.touch_events == 0 or (probe.touch_events == 3 and i == 16)
         touch.ended = probe.touch_events == 2 or (probe.touch_events == 4 and i == 16)
-        touch.time = 1
-        touch.start_time = 0.9
+        touch.time = 1.015 if probe.shape == 5 else 1
+        touch.start_time = 1.0 + i * 0.012 if probe.shape == 5 else 0.9
         touch.position = Vec2(0, 0)
         manager.InputState.processed_touches.append(touch)
     for i in range(probe.note_count):
         target = FixtureNote.at(i + 1)
         target.beat = 1 if probe.same_beat else (i * 31) % probe.note_count if probe.beat_order else i
         target.target_time = 1 if probe.shape >= 2 else 1 + (probe.note_count - i if probe.shape == 1 else i) / 512
+        if probe.shape == 5:
+            target.target_time = 1 + i * 0.03
         target.is_trace_flick = i < probe.trace_count
         target.kind = NoteKind.NORM_TRACE_FLICK if target.is_trace_flick else NoteKind.NORM_TAP
         target.captured_touch_id = 0
@@ -601,6 +680,8 @@ class CompiledInputIndexTests(unittest.TestCase):
             )
         rom = gzip.decompress(packaged.rom)
         for probe_index, count, shape, traces, touches, events, same_beat, expected_count, expected in (
+            # Two onsets 12 ms apart, delivered together for taps 30 ms apart.
+            (2, 2, 5, 0, 2, 0, False, 2, 5),
             (2, 32, 0, 0, 2, 0, False, 2, 5),
             (2, 256, 2, 0, 4, 0, False, 4, 30),
             (2, 256, 2, 0, 16, 0, False, 16, 1496),
@@ -623,7 +704,7 @@ class CompiledInputIndexTests(unittest.TestCase):
             (2, 128, 2, 64, 2, 0, False, 2, 5),
             (2, 128, 2, 127, 2, 0, True, 2, 130),
         ):
-            if probe_index == 2:
+            if probe_index == 2 and shape != 5:
                 with simulation_context():
                     specs = [
                         {
