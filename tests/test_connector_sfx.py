@@ -43,7 +43,12 @@ class Hold:
             timescale_group=0,
             hitbox=Namespace(bounds=bounds),
             active_connector_info=Namespace(
-                input_bounds=bounds, input_kind=kind, input_frame=0, head_judgment_frame=0, is_active=False
+                input_bounds=bounds,
+                input_kind=kind,
+                input_frame=0,
+                head_judgment_frame=0,
+                hold_input_frame=0,
+                is_active=False,
             ),
         )
         self.active_tail = Namespace(
@@ -159,23 +164,66 @@ class ConnectorChannelOwnershipTests(unittest.TestCase):
         self.step(trace, 1.01, False, head_hit=True)
         assert trace.sfx_active
         self.step(trace, 1.02, False)
+        self.step(trace, 1.03, False)
+        assert trace.sfx_active
+        self.step(trace, 1.04, False)
         assert not trace.sfx_active
 
-    def test_release_uses_current_input_and_tail_waits_for_its_judgment(self):
+    def test_release_grace_expires_before_input_and_never_refreshes_contact(self):
+        for kind in (K.ACTIVE_NORMAL, K.ACTIVE_CRITICAL):
+            for gap in (1, 2, 3):
+                hold = Hold(1, kind)
+                info = hold.active_head.active_connector_info
+                self.step(hold, 1, True, head_hit=True)
+                last = info.hold_input_frame
+                for i in range(1, gap + 1):
+                    self.step(hold, 1 + i / 30, False)
+                    assert info.hold_input_frame == last
+                    assert info.in_release_grace == (i <= 2)
+                    assert info.is_active == hold.sfx_active == (i <= 2)
+                self.step(hold, 1.2, True)
+                assert info.is_active
+                assert hold.sfx_active
+                assert not info.in_release_grace
+                assert info.active_start_time == (1 if gap == 1 else 1.2)
+                assert info.hold_input_frame == last + gap + 1
+
+    def test_lift_in_bounds_refreshes_last_real_contact_once(self):
+        hold = Hold(1)
+        info = hold.active_head.active_connector_info
+        self.step(hold, 1, True, head_hit=True)
+        play.input_manager.InputState.frame += 1
+        info.input_frame = play.input_manager.InputState.frame
+        self.touches.return_value = [Namespace(id=1, position=Vec2(0, 0), ended=True)]
+        hold.touch()
+        assert info.hold_input_frame == info.input_frame
+        self.step(hold, 1.03, False)
+        self.step(hold, 1.04, False)
+        assert info.is_active
+        self.step(hold, 1.05, False)
+        assert not info.is_active
+
+    def test_fake_connector_does_not_extend_past_its_bounds(self):
+        hold = Hold(1, K.FAKE_ACTIVE_NORMAL)
+        self.step(hold, 4.99, False)
+        assert hold.active_head.active_connector_info.is_active
+        self.step(hold, 5, False)
+        assert not hold.active_head.active_connector_info.is_active
+
+    def test_tail_judgment_ends_grace_immediately(self):
         hold = Hold(1)
         hold.active_tail.target_time = 2
         self.step(hold, 2.05, True, head_hit=True)
         assert hold.sfx_active
         self.step(hold, 2.06, False)
-        assert not hold.active_head.active_connector_info.is_active
-        assert not hold.sfx_active
-        self.step(hold, 2.07, True)
+        assert hold.active_head.active_connector_info.in_release_grace
         assert hold.sfx_active
         hold.active_tail.pending_despawn = True
-        self.step(hold, 2.08, True)
+        self.step(hold, 2.07, False)
+        assert not hold.active_head.active_connector_info.is_active
         assert not hold.sfx_active
 
-    def test_parent_input_deadline_can_release_sound_before_tail_miss(self):
+    def test_parent_input_deadline_stops_refreshing_grace(self):
         for kind, late in ((NoteKind.NORM_HEAD_TAP, 0.13), (NoteKind.NORM_HEAD_TRACE, 0.09)):
             hold = Hold(1)
             hold.active_head.kind = kind
@@ -183,6 +231,9 @@ class ConnectorChannelOwnershipTests(unittest.TestCase):
             self.step(hold, 2.05, True, head_hit=True)
             assert hold.sfx_active
             self.step(hold, 2 + late, True)
+            self.step(hold, 2.005 + late, True)
+            assert hold.sfx_active
+            self.step(hold, 2.01 + late, True)
             assert not hold.sfx_active
             assert not hold.active_tail.pending_despawn
 

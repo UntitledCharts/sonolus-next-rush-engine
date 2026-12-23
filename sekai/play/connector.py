@@ -18,6 +18,7 @@ from sekai.lib.connector import (
     CONNECTOR_SLOT_SPAWN_PERIOD,
     CONNECTOR_THROUGH_JUDGE_LINE_DESPAWN_DELAY,
     CONNECTOR_TRAIL_SPAWN_PERIOD,
+    HOLD_RELEASE_GRACE_FRAMES,
     ActiveConnectorInfo,
     ActiveConnectorKind,
     ConnectorKind,
@@ -682,7 +683,9 @@ class SlideManager(PlayArchetype):
         frame = input_manager.InputState.frame
         has_input_bounds = info.input_frame == frame
         input_kind = info.input_kind if has_input_bounds else kind
-        if get_connector_base_kind(input_kind) == ConnectorKind.DAMAGE:
+        base_kind = get_connector_base_kind(input_kind)
+        if base_kind == ConnectorKind.DAMAGE:
+            info.in_release_grace = False
             if has_input_bounds and not tail_finished:
                 self.accept_hold_input(input_kind, info.input_bounds, frame)
             if not has_input_bounds:
@@ -690,6 +693,9 @@ class SlideManager(PlayArchetype):
             if not Options.auto_sfx:
                 self.deactivate_sfx_if_needed(t)
             return
+        # Expire before accepting another touch. Only actual input (including
+        # a lift in bounds) may advance the frame used by connector ticks.
+        continuing = info.is_active and frame - info.hold_input_frame <= HOLD_RELEASE_GRACE_FRAMES
         held = False
         if not tail_finished and tail.target_time > head.target_time:
             if has_input_bounds:
@@ -708,11 +714,18 @@ class SlideManager(PlayArchetype):
                 held = self.accept_hold_input(kind, bounds, frame)
         if held:
             info.hold_input_frame = frame
-            if not info.is_active:
-                info.active_start_time = time()
-        info.is_active = held
+        info.in_release_grace = (
+            not held
+            and not tail_finished
+            and base_kind in (ConnectorKind.ACTIVE_NORMAL, ConnectorKind.ACTIVE_CRITICAL)
+            and info.hold_input_frame > 0
+            and (continuing or info.hold_input_frame == frame)
+        )
+        info.is_active = held or info.in_release_grace
+        if info.is_active and not continuing:
+            info.active_start_time = time()
         if not Options.auto_sfx:
-            if held and is_sfx_connector(kind) and not group_hide_notes(head.timescale_group):
+            if info.is_active and is_sfx_connector(kind) and not group_hide_notes(head.timescale_group):
                 self.activate_sfx_if_needed(kind, t)
             else:
                 self.deactivate_sfx_if_needed(t)

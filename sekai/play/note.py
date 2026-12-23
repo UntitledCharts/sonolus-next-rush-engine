@@ -27,6 +27,7 @@ from sekai.debug import DISABLE_NOTES
 from sekai.lib import archetype_names
 from sekai.lib.buckets import JUST_PERFECT_HALF, WINDOW_SCALE, SekaiWindow, to_sonolus_judgment
 from sekai.lib.connector import (
+    HOLD_RELEASE_GRACE_FRAMES,
     ActiveConnectorInfo,
     ConnectorKind,
     ConnectorLayer,
@@ -124,6 +125,17 @@ from sekai.play.events import SkillActive
 
 DEFAULT_BEST_TOUCH_TIME = -1e8
 JUDGMENT_LAST_TIME = 8.5 / 60
+
+
+def uses_contact_timestamp(kind: NoteKind) -> bool:
+    return kind in (
+        NoteKind.NORM_TAP,
+        NoteKind.CRIT_TAP,
+        NoteKind.NORM_HEAD_TAP,
+        NoteKind.CRIT_HEAD_TAP,
+        NoteKind.NORM_TAIL_RELEASE,
+        NoteKind.CRIT_TAIL_RELEASE,
+    )
 
 
 def has_flick_motion(touch: Touch, frame_duration: float) -> bool:
@@ -389,11 +401,10 @@ class BaseNote(PlayArchetype):
             if self.tick_pending:
                 self.fail_late(0.125)
             elif offset_adjusted_time() >= self.target_time:
-                if self.kind == NoteKind.HIDE_TICK:
-                    tail = self.connector_tick_tail()
-                    if tail.index > 0 and tail.get().slide_end_input:
-                        self.complete_tick()
-                        return
+                tail = self.connector_tick_tail()
+                if tail.index > 0 and tail.get().slide_end_input:
+                    self.complete_tick()
+                    return
                 self.tick_pending = True
             return
         if self.trace_touched and offset_adjusted_time() >= self.target_time:
@@ -417,7 +428,7 @@ class BaseNote(PlayArchetype):
                 if self.is_tail:
                     self.slide_end_input = False
                 self.late_miss_pending = True
-                if self.kind not in (NoteKind.NORM_TAP, NoteKind.CRIT_TAP):
+                if not uses_contact_timestamp(self.kind):
                     return
         if (
             (self.is_trace_flick or self.is_slide_end_flick)
@@ -438,14 +449,14 @@ class BaseNote(PlayArchetype):
             else:
                 self.judge(self.best_touch_time, wrong_way=True)
             return
-        # A frame can straddle the end of the tap window. The allocator still
-        # checks the exact onset, including on the last frame before a miss.
+        # The final frame can straddle the window. The allocator checks the
+        # exact press or lift timestamp before assigning the contact.
         if (
             self.is_scored
             and self.captured_touch_id == 0
             and (
                 time() in self.input_interval
-                or (self.kind in (NoteKind.NORM_TAP, NoteKind.CRIT_TAP) and time() > self.input_interval.end)
+                or (uses_contact_timestamp(self.kind) and time() > self.input_interval.end)
             )
         ):
             if has_tap_input(self.kind) or self.is_trace_flick:
@@ -465,7 +476,7 @@ class BaseNote(PlayArchetype):
             return
         if self.pending_despawn:
             return
-        if self.late_miss_pending and self.kind not in (NoteKind.NORM_TAP, NoteKind.CRIT_TAP):
+        if self.late_miss_pending and not uses_contact_timestamp(self.kind):
             return
         if time() < self.input_interval.start:
             return
@@ -624,6 +635,7 @@ class BaseNote(PlayArchetype):
                 and time() >= self.input_interval.start
                 and offset_adjusted_time() >= self.target_time
                 and head.get().active_connector_info.is_active
+                and not head.get().active_connector_info.in_release_grace
             ) or (tail.index > 0 and (tail.get().is_despawned or tail.get().pending_despawn))
         return False
 
@@ -646,10 +658,11 @@ class BaseNote(PlayArchetype):
         tail = self.connector_tick_tail()
         if tail.index > 0:
             end = tail.get()
+            # The tail can receive input in touch() after this tick became pending.
+            if self.tick_pending and end.slide_end_input:
+                self.complete_tick()
+                return
             if self.kind == NoteKind.HIDE_TICK:
-                if self.tick_pending and end.slide_end_input:
-                    self.complete_tick()
-                    return
                 end_frame = end.slide_end_frame
                 if end_frame == 0 and (
                     end.is_despawned
@@ -661,7 +674,9 @@ class BaseNote(PlayArchetype):
                     held = False
                     if head.index > 0:
                         hold_frame = head.get().active_connector_info.hold_input_frame
-                        held = hold_frame > 0 and end_frame - 1 <= hold_frame <= end_frame
+                        # Only forced termination checks whether the parent was
+                        # still holding. Pending points below need actual input.
+                        held = hold_frame > 0 and 0 <= end_frame - hold_frame <= HOLD_RELEASE_GRACE_FRAMES
                     if held or end.slide_end_input:
                         self.complete_tick()
                     else:
@@ -846,12 +861,8 @@ class BaseNote(PlayArchetype):
             self.judge(self.captured_touch_time)
 
     def handle_release_input(self):
-        if time() > self.input_interval.end:
-            return
-        if self.captured_touch_id == 0:
-            return
-        touch = next(tap for tap in input_manager.processed_touches() if tap.id == self.captured_touch_id)
-        self.judge(touch.time)
+        if self.captured_touch_id != 0:
+            self.judge(self.captured_touch_time)
 
     def flick_touch_index(self, touch: Touch) -> int:
         for i in range(len(self.flick_touch_ids)):

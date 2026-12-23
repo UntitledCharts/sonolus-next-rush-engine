@@ -25,6 +25,7 @@ from sekai.play.note import BaseNote
 class NoteStub(SimpleNamespace):
     handle_flick_input = BaseNote.handle_flick_input
     handle_tap_input = BaseNote.handle_tap_input
+    handle_release_input = BaseNote.handle_release_input
     uses_frame_miss = BaseNote.uses_frame_miss
     handle_trace_input = BaseNote.handle_trace_input
     handle_trace_flick_input = BaseNote.handle_trace_flick_input
@@ -100,7 +101,15 @@ class PlayJudgmentTests(unittest.TestCase):
 
     def test_tap_onset_in_window_delivered_after_frame_deadline(self):
         n = self.n
-        n.kind = NoteKind.NORM_TAP
+        for kind in (NoteKind.NORM_TAP, NoteKind.CRIT_TAP, NoteKind.NORM_HEAD_TAP, NoteKind.CRIT_HEAD_TAP):
+            n.kind = kind
+            n.captured_touch_id = 0
+            n.late_miss_pending = False
+            n.judge.reset_mock()
+            self.check_late_press()
+
+    def check_late_press(self):
+        n = self.n
         n.input_interval = n.unadjusted_input_interval = Interval(0.875, 1.125)
         n.ref = lambda: SimpleNamespace(get=lambda: n)
         n.beat = 1
@@ -123,9 +132,79 @@ class PlayJudgmentTests(unittest.TestCase):
             BaseNote.touch(n)
         n.judge.assert_called_once_with(1.12)
 
+    def test_tail_release_uses_lift_timestamp_with_strict_limits(self):
+        n = self.n
+        n.ref = lambda: SimpleNamespace(get=lambda: n)
+        n.beat = 1
+        n.hitbox.target = SimpleNamespace(l=Vec2(-1, 0), r=Vec2(1, 0))
+        self.now = 1.15
+        with (
+            patch.object(note, "publish_note_progress"),
+            patch.object(note, "input_offset", return_value=0),
+            patch.object(manager, "time", return_value=self.now),
+            patch.object(manager, "DynamicLayout", SimpleNamespace(w_scale=1)),
+        ):
+            for kind in (NoteKind.NORM_TAIL_RELEASE, NoteKind.CRIT_TAIL_RELEASE):
+                n.kind = kind
+                window = get_note_window(kind, False)
+                n.input_interval = n.unadjusted_input_interval = window.bad + n.target_time
+                for t, ended, accepted in (
+                    (1.14, True, True),
+                    (1.14, False, False),
+                    (n.input_interval.start, True, False),
+                    (n.input_interval.end, True, False),
+                    (self.now, True, False),
+                ):
+                    n.captured_touch_id = 0
+                    n.late_miss_pending = False
+                    n.judge.reset_mock()
+                    self.touches.return_value = [contact(t=t, started=not ended, ended=ended)]
+                    with patch.object(note, "NoteMemory", SimpleNamespace(active_release_input_notes=[])):
+                        BaseNote.update_sequential(n)
+                        assert n.late_miss_pending
+                        manager.preassign_releases()
+                        BaseNote.touch(n)
+                    if accepted:
+                        n.judge.assert_called_once_with(t)
+                    else:
+                        n.judge.assert_not_called()
+
+    def test_tail_release_grades_are_asymmetric_with_no_bad_band(self):
+        j = note.JudgmentType
+        for kind in (NoteKind.NORM_TAIL_RELEASE, NoteKind.CRIT_TAIL_RELEASE):
+            window = get_note_window(kind, False)
+            for sign, perfect, great, good in ((-1, 3.5, 6.5, 7.5), (1, 4, 8, 8.5)):
+                for frames, grade in (
+                    (perfect, j.PERFECT),
+                    (perfect + 0.01, j.GREAT),
+                    (great, j.GREAT),
+                    (great + 0.01, j.GOOD),
+                    (good - 0.01, j.GOOD),
+                    (good + 0.01, j.MISS),
+                ):
+                    assert window.judge(sign * frames / 60, 0) == grade
+
+    def test_release_lockout_exempts_perfect_and_other_fingers(self):
+        n = self.n
+        n.kind = NoteKind.NORM_TAIL_RELEASE
+        manager.InputState.recent_note_input_times[1] = 0.96
+        assert manager.is_allowed_release(contact(t=1.06, ended=True), n)
+        assert not manager.is_allowed_release(contact(t=1.08, ended=True), n)
+        assert manager.is_allowed_release(contact(2, t=1.08, ended=True), n)
+        assert manager.is_allowed_release(contact(t=1.13, ended=True), n)
+
+    def test_rush_specific_press_and_release_types_keep_their_frame_cutoff(self):
+        for kind in (NoteKind.NORM_TAIL_TAP, NoteKind.CRIT_TAIL_TAP, NoteKind.NORM_RELEASE, NoteKind.CRIT_HEAD_RELEASE):
+            assert not note.uses_contact_timestamp(kind)
+
     def test_normal_and_critical_tap_grades(self):
         j = note.JudgmentType
-        for kind, perfect, great in ((NoteKind.NORM_TAP, 2.5, 5), (NoteKind.CRIT_TAP, 3.3, 4.5)):
+        for kind, perfect, great in (
+            (NoteKind.NORM_TAP, 2.5, 5),
+            (NoteKind.CRIT_TAP, 3.3, 4.5),
+            (NoteKind.NORM_HEAD_TAP, 2.5, 5),
+            (NoteKind.CRIT_HEAD_TAP, 3.3, 4.5),
+        ):
             window = get_note_window(kind, False)
             for sign in (-1, 1):
                 for frames, expected in (
@@ -353,7 +432,7 @@ class PlayJudgmentTests(unittest.TestCase):
         n = self.n
         n.kind = NoteKind.NORM_TICK
         n.is_attached = True
-        info = SimpleNamespace(hold_input_frame=9, is_active=False)
+        info = SimpleNamespace(hold_input_frame=9, is_active=True, connector_kind=ConnectorKind.ACTIVE_NORMAL)
         head = SimpleNamespace(active_connector_info=info)
         n.attach_head_ref = SimpleNamespace(
             get=lambda: SimpleNamespace(tick_head_ref=EntityRef[BaseNote](1), tick_tail_ref=+EntityRef[BaseNote])
@@ -370,15 +449,62 @@ class PlayJudgmentTests(unittest.TestCase):
             n.update_connector_tick_parallel()
             n.complete_tick.assert_called_once_with()
 
-    def test_hidden_tick_sees_tail_input_in_same_frame(self):
+    def test_independent_tick_does_not_inherit_release_grace(self):
         n = self.n
-        n.kind = NoteKind.HIDE_TICK
-        n.tick_pending = True
+        n.kind = NoteKind.NORM_TICK
+        n.tick_head_ref = EntityRef[BaseNote](1)
+        info = SimpleNamespace(is_active=True, in_release_grace=True)
+        with patch.object(BaseNote, "at", return_value=SimpleNamespace(active_connector_info=info)):
+            assert not n.is_connector_tick
+            assert not BaseNote.tick_trigger(n)
+            info.in_release_grace = False
+            assert BaseNote.tick_trigger(n)
+
+    def test_connector_ticks_use_existing_tail_input_only_at_target(self):
+        n = self.n
         n.active_head_ref = EntityRef[BaseNote](1)
         n.tick_tail_ref = EntityRef[BaseNote](2)
-        with patch.object(BaseNote, "at", return_value=SimpleNamespace(slide_end_input=True, slide_end_frame=0)):
-            n.update_connector_tick_parallel()
-        n.complete_tick.assert_called_once_with()
+        end = SimpleNamespace(
+            slide_end_input=True, slide_end_frame=0, is_scored=True, is_despawned=False, pending_despawn=False
+        )
+        with patch.object(note, "publish_note_progress"), patch.object(BaseNote, "at", return_value=end):
+            for kind in (NoteKind.NORM_TICK, NoteKind.CRIT_TICK, NoteKind.HIDE_TICK):
+                with self.subTest(kind=kind):
+                    n.kind = kind
+                    n.tick_pending = False
+                    n.complete_tick.reset_mock()
+                    self.now = 0.99
+                    BaseNote.update_sequential(n)
+                    n.update_connector_tick_parallel()
+                    n.complete_tick.assert_not_called()
+                    self.now = n.target_time
+                    BaseNote.update_sequential(n)
+                    n.complete_tick.assert_called_once_with()
+                    assert not n.tick_pending
+
+    def test_attached_ticks_see_tail_input_arriving_during_touch(self):
+        n = self.n
+        n.is_attached = True
+        n.attach_head_ref = SimpleNamespace(
+            get=lambda: SimpleNamespace(tick_head_ref=EntityRef[BaseNote](1), tick_tail_ref=EntityRef[BaseNote](2))
+        )
+        head = SimpleNamespace(active_connector_info=SimpleNamespace(hold_input_frame=0, is_active=False))
+        end = SimpleNamespace(slide_end_frame=0, is_scored=True, is_despawned=False, pending_despawn=False)
+        with (
+            patch.object(note, "publish_note_progress"),
+            patch.object(BaseNote, "at", side_effect=lambda i, **kw: head if i == 1 else end),
+        ):
+            for kind in (NoteKind.NORM_TICK, NoteKind.CRIT_TICK, NoteKind.HIDE_TICK):
+                with self.subTest(kind=kind):
+                    n.kind = kind
+                    n.tick_pending = False
+                    n.complete_tick.reset_mock()
+                    end.slide_end_input = False
+                    BaseNote.update_sequential(n)
+                    assert n.tick_pending
+                    end.slide_end_input = True
+                    n.update_connector_tick_parallel()
+                    n.complete_tick.assert_called_once_with()
 
     def test_hidden_tick_termination_distinguishes_recent_hold_from_stale_hold(self):
         n = self.n
@@ -386,13 +512,13 @@ class PlayJudgmentTests(unittest.TestCase):
         n.active_head_ref = EntityRef[BaseNote](1)
         n.tick_tail_ref = EntityRef[BaseNote](2)
         end = SimpleNamespace(slide_end_input=False, slide_end_frame=10)
-        info = SimpleNamespace(hold_input_frame=8)
+        info = SimpleNamespace(hold_input_frame=7)
         head = SimpleNamespace(active_connector_info=info)
         with patch.object(BaseNote, "at", side_effect=lambda i, **kw: head if i == 1 else end):
             n.update_connector_tick_parallel()
             n.fail_late.assert_called_once_with(0.125)
             n.complete_tick.assert_not_called()
-            info.hold_input_frame = 9
+            info.hold_input_frame = 8
             n.update_connector_tick_parallel()
             n.complete_tick.assert_called_once_with()
 

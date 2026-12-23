@@ -72,6 +72,8 @@ from sekai.lib.timescale import iter_timescale_changes_in_group_from_time
 type ElevationTransform = Callable[[float, float], StageTransform]
 type ConnectorScreenTransform = Callable[[StageTransform], StageScreenTransform]
 
+# MissMesh fallback. Count input updates, independent of the song clock.
+HOLD_RELEASE_GRACE_FRAMES = 2
 CONNECTOR_TRAIL_SPAWN_PERIOD = 0.1
 CONNECTOR_SLOT_SPAWN_PERIOD = 0.2
 CONNECTOR_TEXTURE_ALPHA = 0.8
@@ -2925,6 +2927,7 @@ class ActiveConnectorInfo(Record):
     visual_update_time: float
     input_bounds: Quad
     is_active: bool
+    in_release_grace: bool
     active_start_time: float
     connector_kind: ConnectorKind
     head_judgment_frame: int
