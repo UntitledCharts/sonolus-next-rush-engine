@@ -26,8 +26,10 @@ from sekai.lib.connector import (
     ConnectorSfxTimes,
     ConnectorVisualState,
     DamageConnectorKind,
+    SegmentPresentation,
     SlideConnectorKind,
     activate_connector_sfx,
+    connector_animation_mix,
     connector_outside_view,
     connector_sfx_channel,
     current_connector_sfx_is_active,
@@ -36,6 +38,7 @@ from sekai.lib.connector import (
     destroy_looped_sfx,
     draw_connector,
     draw_connector_slot_glow_effect,
+    draw_static_slide_span,
     get_connector_alpha_frac,
     get_connector_base_kind,
     get_connector_fractions,
@@ -78,6 +81,7 @@ from sekai.lib.timescale_consumer import (
     connector_visibility_start,
     extend_note_chain_stage_windows,
     legacy_connector_spawn_time,
+    note_progress,
     note_visual_progress,
     register_connector_group_window,
     register_progress_consumer,
@@ -99,6 +103,8 @@ class Connector(PlayArchetype):
     kind: ConnectorKind = entity_data()
     ease_type: EaseType = entity_data()
     shared_stage_transform: bool = entity_data()
+    static_slide: bool = entity_data()
+    publish_anchor: bool = entity_data()
     head_alpha_frac: float = entity_data()
     tail_alpha_frac: float = entity_data()
     start_time: float = entity_data()
@@ -158,6 +164,24 @@ class Connector(PlayArchetype):
             self.kind, self.segment_head.segment_layer, self.segment_head.target_time, self.segment_head.lane
         )
         self.ease_type = head.connector_ease
+        self.static_slide = (
+            self.active_head_ref.index > 0
+            and self.shared_stage_transform
+            and head.stage_ref.index <= 0
+            and head.elevation == 0
+            and head.target_time < tail.target_time
+            and head.size > 0
+            and tail.size > 0
+            and not self.segment_head.segment_through_judge_line
+            and self.segment_head.segment_presentation == SegmentPresentation.DEFAULT
+            and self.render_info.base_kind in (ConnectorKind.ACTIVE_NORMAL, ConnectorKind.ACTIVE_CRITICAL)
+        )
+        self.publish_anchor = (
+            self.static_slide
+            and head.kind == NoteKind.ANCHOR
+            and head.timescale_group.index > 0
+            and not Options.disable_timescale
+        )
         self.visual_active_interval.start = min(head.target_time, tail.target_time)
         self.visual_active_interval.end = max(head.target_time, tail.target_time)
         if self.legacy_hidden_pop:
@@ -235,6 +259,16 @@ class Connector(PlayArchetype):
         if time() >= self.end_time:
             self.despawn = True
             return
+
+        # An anchor never spawns. Its outgoing segment can publish progress
+        # for both neighbours after the timescale update, before parallel drawing.
+        if self.publish_anchor and current_time < self.visual_active_interval.start:
+            head = self.head
+            if head.frame_progress.time != current_time:
+                head.frame_progress.value = note_progress(
+                    head, self.head_trajectory_first, self.head_trajectory_second, current_time
+                )
+                head.frame_progress.time = current_time
 
         if self.active_head_ref.index > 0:
             info = self.active_connector_info
@@ -366,6 +400,21 @@ class Connector(PlayArchetype):
                 current_time if head_passed else head.target_time,
                 tail.target_time,
                 shared_stage_transform,
+            ):
+                return
+            if (
+                self.static_slide
+                and not head_passed
+                and self.ease_type == EaseType.LINEAR
+                and draw_static_slide_span(
+                    self.render_info,
+                    visual_state,
+                    head,
+                    tail,
+                    head_visual_progress,
+                    tail_visual_progress,
+                    self.active_connector_info.animation_mix,
+                )
             ):
                 return
             if shared_stage_transform:
@@ -722,6 +771,8 @@ class SlideManager(PlayArchetype):
             and (continuing or info.hold_input_frame == frame)
         )
         info.is_active = held or info.in_release_grace
+        if info.is_active and Options.connector_animation:
+            info.animation_mix = connector_animation_mix(head.target_time)
         if info.is_active and not continuing:
             info.active_start_time = time()
         if not Options.auto_sfx:

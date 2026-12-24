@@ -6,7 +6,7 @@ from sonolus.script.runtime import time
 from sekai.debug import DISABLE_NOTES
 from sekai.lib import archetype_names
 from sekai.lib.options import Options
-from sekai.lib.sim_line import draw_sim_line
+from sekai.lib.sim_line import draw_sim_line, draw_static_sim_line
 from sekai.lib.timescale import MIN_START_TIME, TrajectoryCache
 from sekai.lib.timescale_consumer import (
     note_visibility_end,
@@ -24,6 +24,7 @@ class SimLine(PlayArchetype):
 
     shared_stage_transform: bool = entity_data()
     shared_progress: bool = entity_data()
+    static_line: bool = entity_data()
     left_trajectory_first: TrajectoryCache = entity_memory()
     left_trajectory_second: TrajectoryCache = entity_memory()
     right_trajectory_first: TrajectoryCache = entity_memory()
@@ -68,6 +69,13 @@ class SimLine(PlayArchetype):
             and left.target_time == right.target_time
             and left.timescale_group.index == right.timescale_group.index
         )
+        self.static_line = (
+            self.shared_progress
+            and left.stage_ref.index <= 0
+            and left.elevation == 0
+            and left.size > 0
+            and right.size > 0
+        )
         if not self.shared_progress:
             register_progress_consumer(right)
         register_note_group_window(self.left, start_time, group_end)
@@ -96,7 +104,10 @@ class SimLine(PlayArchetype):
         ):
             self.despawn = True
             return
-        draw_sim_line(self, time())
+        if self.static_line:
+            draw_static_sim_line(self, time())
+        else:
+            draw_sim_line(self, time())
 
     @property
     def left(self) -> BaseNote:

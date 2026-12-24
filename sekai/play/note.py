@@ -571,10 +571,16 @@ class BaseNote(PlayArchetype):
             return
         if Options.disable_fake_notes and not self.is_scored:
             return
-        note_alpha = self.visual_note_alpha
-        if self.kind == NoteKind.HIDE_TICK or note_alpha <= 0:
+        if self.kind == NoteKind.HIDE_TICK:
             return
-        render_lane, render_size = self.visual_extents
+        if not self.is_attached and self.stage_ref.index <= 0:
+            note_alpha = 1.0
+            render_lane, render_size = self.lane, self.size
+        else:
+            note_alpha = self.visual_note_alpha
+            if note_alpha <= 0:
+                return
+            render_lane, render_size = self.visual_extents
         if render_size <= 0:
             return
         visual_progress = note_visual_progress(self, self.trajectory_first, self.trajectory_second, time())

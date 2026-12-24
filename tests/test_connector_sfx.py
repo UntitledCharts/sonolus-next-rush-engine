@@ -71,7 +71,7 @@ class ConnectorChannelOwnershipTests(unittest.TestCase):
         self.stack.enter_context(patch.object(play, "offset_adjusted_time", side_effect=lambda: self.now))
         self.stack.enter_context(patch.object(play, "time", side_effect=lambda: self.now))
         self.stack.enter_context(patch.object(play, "delta_time", return_value=0.01))
-        self.stack.enter_context(patch.object(play, "Options", Namespace(auto_sfx=False)))
+        self.stack.enter_context(patch.object(play, "Options", Namespace(auto_sfx=False, connector_animation=True)))
         self.stack.enter_context(patch.object(play, "group_hide_notes", return_value=False))
         self.touches = self.stack.enter_context(patch.object(play.input_manager, "processed_touches", return_value=[]))
         self.stack.enter_context(

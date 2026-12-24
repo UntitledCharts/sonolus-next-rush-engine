@@ -826,6 +826,51 @@ def connector_outside_view(
             assert_never(presentation)
 
 
+def draw_static_slide_span(
+    style: ConnectorRenderInfo,
+    state: ConnectorVisualState,
+    head: Any,
+    tail: Any,
+    start: float,
+    end: float,
+    mix: float,
+) -> bool:
+    """Render a complete linear span only when the general renderer would emit one quad."""
+    low = min(start, end)
+    high = max(start, end)
+    if start == end or high <= DynamicLayout.progress_start or low >= DynamicLayout.progress_cutoff:
+        return True
+    if low < DynamicLayout.progress_start or high > DynamicLayout.progress_cutoff:
+        return False
+    cache = +ApproachCache
+    cache.prepare()
+    a = cache.at(start)
+    b = cache.at(end)
+    if DynamicLayout.rotate == 0:
+        y0 = a * DynamicLayout.h_scale + DynamicLayout.t
+        y1 = b * DynamicLayout.h_scale + DynamicLayout.t
+        # Leave clipped or nearly clipped edges to the inverse approach calculation.
+        if min(y0, y1) <= screen().b or max(y0, y1) >= screen().t:
+            return False
+    left_change = tail.lane - tail.size - (head.lane - head.size)
+    right_change = tail.lane + tail.size - (head.lane + head.size)
+    detail = connector_curve_detail(EaseType.LINEAR, 0, 1, 0, 1, left_change, right_change, a, b)
+    if detail * style.quality > 1:
+        return False
+    quad = layout_slide_connector_segment(head.lane, head.size, a, tail.lane, tail.size, b)
+    z = +style.z_normal
+    z.z3 -= time()
+    alpha = clamp(style.alpha, 0, 1)
+    if state == ConnectorVisualState.ACTIVE and style.active_sprite.is_available and Options.connector_animation:
+        normal, active = connector_opacities(alpha, mix)
+        style.normal_sprite.draw(quad, z=z.tuple, a=normal)
+        z.z4 = style.active_z4
+        style.active_sprite.draw(quad, z=z.tuple, a=active)
+    else:
+        style.normal_sprite.draw(quad, z=z.tuple, a=alpha * (0.5 if state == ConnectorVisualState.INACTIVE else 1))
+    return True
+
+
 def draw_connector(
     kind: ConnectorKind,
     visual_state: ConnectorVisualState,
@@ -2927,6 +2972,7 @@ class ActiveConnectorInfo(Record):
     visual_update_time: float
     input_bounds: Quad
     is_active: bool
+    animation_mix: float
     in_release_grace: bool
     active_start_time: float
     connector_kind: ConnectorKind

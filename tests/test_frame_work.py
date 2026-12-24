@@ -8,8 +8,10 @@ from unittest.mock import Mock, patch
 
 from sonolus.script.debug import simulation_context
 
+from sekai.lib import connector as render
 from sekai.lib import sim_line, timescale_consumer
 from sekai.lib.connector import ConnectorVisualState, SegmentPresentation
+from sekai.lib.layer import ZIndexes
 from sekai.lib.layout import IDENTITY_STAGE_SCREEN_TRANSFORM, DynamicLayout
 from sekai.lib.timescale import TrajectoryCache
 from sekai.play import connector, input_manager
@@ -22,6 +24,62 @@ class FrameWorkTests(unittest.TestCase):
         self.enterContext(simulation_context())
         DynamicLayout.progress_start = 0
         DynamicLayout.progress_cutoff = 1.1
+
+    def test_static_slide_clipping_detail_and_active_blend(self):
+        style: Any = SimpleNamespace(
+            normal_sprite=Mock(),
+            active_sprite=Mock(is_available=True),
+            alpha=0.75,
+            z_normal=ZIndexes(1, 2, 3, 4),
+            active_z4=5,
+            quality=1,
+        )
+        note = SimpleNamespace(lane=0, size=1)
+        with (
+            patch.object(render, "time", return_value=1),
+            patch.object(render, "screen", return_value=SimpleNamespace(b=-2, t=2)),
+            patch.object(render, "Options", SimpleNamespace(connector_animation=True)),
+            patch.object(render, "connector_curve_detail", side_effect=[1.01, 1, 0]),
+        ):
+
+            def draw(start: float, end: float, state: ConnectorVisualState = ConnectorVisualState.ACTIVE):
+                return render.draw_static_slide_span(style, state, note, note, start, end, 0.25)
+
+            assert draw(-1, 0)
+            assert draw(0.5, 0.5)
+            assert not draw(-0.1, 0.5)
+            assert not draw(0.5, 1.2)
+            assert not draw(0.8, 0.3)
+            style.normal_sprite.draw.assert_not_called()
+            assert draw(0.8, 0.3)
+            normal, active = render.connector_opacities(0.75, 0.25)
+            assert style.normal_sprite.draw.call_args.kwargs == {"z": (1, 2, 2, 4), "a": normal}
+            assert style.active_sprite.draw.call_args.kwargs == {"z": (1, 2, 2, 5), "a": active}
+            assert draw(0.2, 0.4, ConnectorVisualState.INACTIVE)
+            assert style.normal_sprite.draw.call_args.kwargs["a"] == 0.375
+            style.active_sprite.draw.assert_called_once()
+
+    def test_static_line_uses_one_progress_sample_and_honors_hide(self):
+        line = SimpleNamespace(
+            left=SimpleNamespace(timescale_group=0, lane=-1, target_time=1),
+            right=SimpleNamespace(lane=2),
+            left_trajectory_first=+TrajectoryCache,
+            left_trajectory_second=+TrajectoryCache,
+        )
+        skin = Mock()
+        with (
+            patch.object(sim_line, "group_hide_notes", side_effect=[True, False, False]),
+            patch.object(sim_line, "note_visual_progress", side_effect=[-1, 0.5]) as progress,
+            patch.object(sim_line, "ActiveSkin", skin),
+            patch.object(sim_line, "approach", return_value=0.25),
+            patch.object(sim_line, "layout_sim_line") as layout,
+            patch.object(sim_line, "get_z"),
+        ):
+            for _ in range(3):
+                sim_line.draw_static_sim_line(line, 0)
+            assert progress.call_count == 2
+            assert layout.call_args.args[:4] == (-1, 0.25, 2, 0.25)
+            skin.sim_line.draw.assert_called_once()
 
     def test_only_empty_groups_without_speed_override_use_default_trajectory(self):
         for first, speed, expected in ((0, 0, 0), (1, 0, 7), (0, 8, 7)):

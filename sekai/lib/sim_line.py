@@ -30,6 +30,23 @@ def sim_line_visible(left_visual_progress: float, right_visual_progress: float) 
     )
 
 
+def draw_static_sim_line(line: Any, now: float):
+    """Equal-time endpoints on the same untransformed stage share depth and opacity."""
+    left = line.left
+    if group_hide_notes(left.timescale_group):
+        return
+    progress = note_visual_progress(left, line.left_trajectory_first, line.left_trajectory_second, now)
+    if not DynamicLayout.progress_start <= progress <= DynamicLayout.progress_cutoff:
+        return
+    travel = approach(progress)
+    right = line.right
+    layout = layout_sim_line(
+        left.lane, travel, right.lane, travel, IDENTITY_STAGE_SCREEN_TRANSFORM, IDENTITY_STAGE_SCREEN_TRANSFORM
+    )
+    z = get_z(layers.sim_line, left.target_time, (left.lane + right.lane) / 2)
+    ActiveSkin.sim_line.draw(layout, z=z.tuple, a=get_alpha(left.target_time))
+
+
 def draw_sim_line(line: Any, now: float):
     if group_hide_notes(line.left.timescale_group) or (
         not line.shared_progress and group_hide_notes(line.right.timescale_group)
