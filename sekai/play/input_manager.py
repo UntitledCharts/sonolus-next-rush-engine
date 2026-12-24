@@ -46,26 +46,24 @@ def select_tap_candidate(
 ) -> tuple[int, float]:
     left = 0
     right = len(active) - 1
+    # preassign_taps resolves only eligible owners, including pair splits.
+    # Captures are committed after all touches have chosen their candidates.
     priority = TapPriorityQuery.new()
     while left <= right:
         first = active[left].get()
-        if (
-            (owners is not None and owners[left] != touch_index)
-            or not tap_input_is_eligible(touch, first)
-            or (first.is_trace_flick and priority.contains(active, touch, first.beat, has_priority_tap))
+        if (owners[left] != touch_index if owners is not None else not tap_input_is_eligible(touch, first)) or (
+            first.is_trace_flick and priority.contains(active, touch, first.beat, has_priority_tap)
         ):
             left += 1
             continue
+        if left == right:
+            break
         current = active[right].get()
-        if (
-            (owners is not None and owners[right] != touch_index)
-            or not tap_input_is_eligible(touch, current)
-            or (current.is_trace_flick and priority.contains(active, touch, current.beat, has_priority_tap))
+        if (owners[right] != touch_index if owners is not None else not tap_input_is_eligible(touch, current)) or (
+            current.is_trace_flick and priority.contains(active, touch, current.beat, has_priority_tap)
         ):
             right -= 1
             continue
-        if left == right:
-            break
         if first.target_time == current.target_time:
             if tap_center_score(touch, first) > tap_center_score(touch, current):
                 right -= 1

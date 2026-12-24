@@ -2063,26 +2063,57 @@ def layout_note_body_slices_by_edges(l: float, r: float, travel: float) -> tuple
     span = max(r - l, 0)
     half_width = max(((span - 1) * NOTE_SPAN_WIDTH + NOTE_BASE_WIDTH) / (2 * NOTE_REFERENCE_LANE_WIDTH), 0)
     cap = min(NOTE_TEXTURE_CAP_WIDTH / (NOTE_REFERENCE_PIXELS_PER_UNIT * NOTE_REFERENCE_LANE_WIDTH), half_width)
-    full = layout_note_body_quad(lane, span, half_width, 0, 1 - 2 * NOTE_VERTICAL_INSET, travel)
     cap_fraction = cap / max(2 * half_width, 1e-9)
-    inner_lb = lerp(full.bl, full.br, cap_fraction)
-    inner_lt = lerp(full.tl, full.tr, cap_fraction)
-    inner_rb = lerp(full.br, full.bl, cap_fraction)
-    inner_rt = lerp(full.tr, full.tl, cap_fraction)
+    b0, b1, b2, b3 = +Vec2, +Vec2, +Vec2, +Vec2
+    t0, t1, t2, t3 = +Vec2, +Vec2, +Vec2, +Vec2
+    if DynamicLayout.rotate_sin == 0 and DynamicLayout.rotate_cos == 1:
+        # With no rotation both edges have identical top/bottom Y, including
+        # the perspective skew. Only the X coordinates need cap interpolation.
+        width = tilt_width_factor(travel)
+        scale = width * DynamicLayout.w_scale * (1.0 if span > 0 else 0.0)
+        skew = travel * (NOTE_PERSPECTIVE_SKEW / NOTE_REFERENCE_LANE_WIDTH) * current_stage_tilt()
+        center_up = -scale * (lane / (NOTE_REFERENCE_LANES / 2) * skew)
+        edge_up = scale * ((span - 0.5) / NOTE_REFERENCE_LANES * skew)
+        v = 1 - 2 * NOTE_VERTICAL_INSET
+        dy = scale * (NOTE_BODY_HEIGHT / (2 * NOTE_REFERENCE_LANE_WIDTH)) * v
+        x = lane * width * DynamicLayout.w_scale + DynamicLayout.x_translate
+        y = travel * DynamicLayout.h_scale + DynamicLayout.t
+        left, right = x - scale * half_width, x + scale * half_width
+        lx, rx = (center_up + edge_up) * v, (center_up - edge_up) * v
+
+        def row(a: float, b: float, height: float) -> tuple[Vec2, Vec2, Vec2, Vec2]:
+            inner_l, inner_r = lerp(a, b, cap_fraction), lerp(b, a, cap_fraction)
+            return (
+                Vec2(lerp(inner_l, a, NOTE_CAP_INVERSE_SCALE), height),
+                Vec2(inner_l, height),
+                Vec2(inner_r, height),
+                Vec2(lerp(inner_r, b, NOTE_CAP_INVERSE_SCALE), height),
+            )
+
+        bottom = row(left - lx, right - rx, y - dy)
+        top = row(left + lx, right + rx, y + dy)
+        b0 @= bottom[0]
+        b1 @= bottom[1]
+        b2 @= bottom[2]
+        b3 @= bottom[3]
+        t0 @= top[0]
+        t1 @= top[1]
+        t2 @= top[2]
+        t3 @= top[3]
+    else:
+        full = layout_note_body_quad(lane, span, half_width, 0, 1 - 2 * NOTE_VERTICAL_INSET, travel)
+        b1 @= lerp(full.bl, full.br, cap_fraction)
+        t1 @= lerp(full.tl, full.tr, cap_fraction)
+        b2 @= lerp(full.br, full.bl, cap_fraction)
+        t2 @= lerp(full.tr, full.tl, cap_fraction)
+        b0 @= lerp(b1, full.bl, NOTE_CAP_INVERSE_SCALE)
+        t0 @= lerp(t1, full.tl, NOTE_CAP_INVERSE_SCALE)
+        b3 @= lerp(b2, full.br, NOTE_CAP_INVERSE_SCALE)
+        t3 @= lerp(t2, full.tr, NOTE_CAP_INVERSE_SCALE)
     return (
-        Quad(
-            bl=lerp(inner_lb, full.bl, NOTE_CAP_INVERSE_SCALE),
-            tl=lerp(inner_lt, full.tl, NOTE_CAP_INVERSE_SCALE),
-            tr=inner_lt,
-            br=inner_lb,
-        ),
-        Quad(bl=inner_lb, tl=inner_lt, tr=inner_rt, br=inner_rb),
-        Quad(
-            bl=inner_rb,
-            tl=inner_rt,
-            tr=lerp(inner_rt, full.tr, NOTE_CAP_INVERSE_SCALE),
-            br=lerp(inner_rb, full.br, NOTE_CAP_INVERSE_SCALE),
-        ),
+        Quad(bl=b0, tl=t0, tr=t1, br=b1),
+        Quad(bl=b1, tl=t1, tr=t2, br=b2),
+        Quad(bl=b2, tl=t2, tr=t3, br=b3),
     )
 
 
@@ -2122,9 +2153,8 @@ def layout_slim_note_body_fallback(lane: float, size: float, travel: float) -> Q
 def layout_tick(lane: float, travel: float) -> Quad:
     center = transformed_vec_at(lane, travel)
     h = -DynamicLayout.scaled_note_h * tilt_width_factor(travel)
-    rot = -DynamicLayout.rotate
-    dx = Vec2(h, 0).rotate(rot)
-    dy = Vec2(0, h).rotate(rot)
+    dx = Vec2(h * DynamicLayout.rotate_cos, -h * DynamicLayout.rotate_sin)
+    dy = Vec2(h * DynamicLayout.rotate_sin, h * DynamicLayout.rotate_cos)
     return Quad(
         bl=center - dx - dy,
         tl=center - dx + dy,

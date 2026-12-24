@@ -89,11 +89,18 @@ def register_progress_consumer(note: Any) -> None:
 
 
 def publish_note_progress(note: Any, now: float) -> None:
-    # Only the note writes shared memory, after timescale groups update and before parallel drawing.
+    # Spawned notes publish after timescale groups update. Play connectors cover unspawned anchors.
     if note.frame_progress.time == inf:
         return
     note.frame_progress.value = note_progress(note, note.trajectory_first, note.trajectory_second, now)
     note.frame_progress.time = now
+
+
+def static_note_progress(note: Any, cache: TrajectoryCache, now: float) -> float:
+    """Unattached notes without a stage have no visual offset."""
+    if note.frame_progress.time == now:
+        return note.frame_progress.value
+    return _basic_progress(note, cache, now)
 
 
 def note_visual_progress(note: Any, first: TrajectoryCache, second: TrajectoryCache, now: float) -> float:

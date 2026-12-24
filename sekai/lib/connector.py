@@ -826,7 +826,32 @@ def connector_outside_view(
             assert_never(presentation)
 
 
+class StaticSlideCurve(Record):
+    # Unattached endpoints cover the full easing interval [0, 1]. Only
+    # perspective and screen scale can change their subdivision count.
+    lane_change: float
+    slope: float
+    curvature: float
+
+    def prepare(self, kind: EaseType, head: Any, tail: Any):
+        left = tail.lane - tail.size - (head.lane - head.size)
+        right = tail.lane + tail.size - (head.lane + head.size)
+        self.lane_change = max(abs(left), abs(right))
+        self.slope, self.curvature = ease_derivative_bounds(kind, 0, 1)
+
+    def detail(self, a: float, b: float) -> float:
+        start = tilt_width_factor(a)
+        end = tilt_width_factor(b)
+        if self.lane_change == 0 or min(start, end) <= 0:
+            return 0.0
+        width = max(start, end) * DynamicLayout.w_scale
+        bend = self.curvature + abs(log(end / start)) * self.slope
+        return sqrt(width * self.lane_change * bend / (8 * CONNECTOR_CURVE_ERROR))
+
+
 def draw_static_slide_span(
+    curve: StaticSlideCurve,
+    ease_type: EaseType,
     style: ConnectorRenderInfo,
     state: ConnectorVisualState,
     head: Any,
@@ -835,39 +860,73 @@ def draw_static_slide_span(
     end: float,
     mix: float,
 ) -> bool:
-    """Render a complete linear span only when the general renderer would emit one quad."""
+    """Render a complete linear or quadratic span without masks or stage transforms."""
     low = min(start, end)
     high = max(start, end)
     if start == end or high <= DynamicLayout.progress_start or low >= DynamicLayout.progress_cutoff:
         return True
     if low < DynamicLayout.progress_start or high > DynamicLayout.progress_cutoff:
         return False
+    if DynamicLayout.rotate != 0:
+        return False
     cache = +ApproachCache
     cache.prepare()
     a = cache.at(start)
     b = cache.at(end)
-    if DynamicLayout.rotate == 0:
-        y0 = a * DynamicLayout.h_scale + DynamicLayout.t
-        y1 = b * DynamicLayout.h_scale + DynamicLayout.t
-        # Leave clipped or nearly clipped edges to the inverse approach calculation.
-        if min(y0, y1) <= screen().b or max(y0, y1) >= screen().t:
-            return False
-    left_change = tail.lane - tail.size - (head.lane - head.size)
-    right_change = tail.lane + tail.size - (head.lane + head.size)
-    detail = connector_curve_detail(EaseType.LINEAR, 0, 1, 0, 1, left_change, right_change, a, b)
-    if detail * style.quality > 1:
+    y0 = a * DynamicLayout.h_scale + DynamicLayout.t
+    y1 = b * DynamicLayout.h_scale + DynamicLayout.t
+    # Leave clipped edges to the inverse approach calculation.
+    if min(y0, y1) <= screen().b or max(y0, y1) >= screen().t:
         return False
-    quad = layout_slide_connector_segment(head.lane, head.size, a, tail.lane, tail.size, b)
+    detail = curve.detail(a, b)
+    count = ceil(detail * style.quality)
+    if count > CONNECTOR_CURVE_PIECE_THRESHOLD:
+        return False
+    if count > 1 and abs((b - a) * DynamicLayout.h_scale) * style.quality < count * CONNECTOR_MIN_SEGMENT_LENGTH:
+        length = connector_span_length(head.lane, head.size, a, tail.lane, tail.size, b, has_transform=False)
+        count = connector_segment_count(detail, 0, style.quality, length)
     z = +style.z_normal
     z.z3 -= time()
     alpha = clamp(style.alpha, 0, 1)
-    if state == ConnectorVisualState.ACTIVE and style.active_sprite.is_available and Options.connector_animation:
+    animate = state == ConnectorVisualState.ACTIVE and style.active_sprite.is_available and Options.connector_animation
+    normal = alpha * (0.5 if state == ConnectorVisualState.INACTIVE else 1)
+    active = 0.0
+    if animate:
         normal, active = connector_opacities(alpha, mix)
+
+    def draw(quad: Quad):
         style.normal_sprite.draw(quad, z=z.tuple, a=normal)
-        z.z4 = style.active_z4
-        style.active_sprite.draw(quad, z=z.tuple, a=active)
-    else:
-        style.normal_sprite.draw(quad, z=z.tuple, a=alpha * (0.5 if state == ConnectorVisualState.INACTIVE else 1))
+        if animate:
+            style.active_sprite.draw(quad, z=(z.z1, z.z2, z.z3, style.active_z4), a=active)
+
+    if count <= 1:
+        draw(layout_slide_connector_segment(head.lane, head.size, a, tail.lane, tail.size, b))
+        return True
+
+    # Keep the same samples as the general renderer. Share each edge with
+    # the next slice and reuse the two layer opacities for the entire span.
+    step = 1 / count
+    travel = a
+    width = tilt_width_factor(a)
+    left = (head.lane - head.size) * width * DynamicLayout.w_scale + DynamicLayout.x_translate
+    right = (head.lane + head.size) * width * DynamicLayout.w_scale + DynamicLayout.x_translate
+    y = y0
+    for i in range(1, count + 1):
+        sample = i * step
+        frac = ease(ease_type, sample)
+        lane = lerp(head.lane, tail.lane, frac)
+        size = lerp(head.size, tail.size, frac)
+        progress = lerp(start, end, sample)
+        next_travel = b if progress == end else cache.at(progress)
+        next_width = tilt_width_factor(next_travel)
+        next_left = (lane - size) * next_width * DynamicLayout.w_scale + DynamicLayout.x_translate
+        next_right = (lane + size) * next_width * DynamicLayout.w_scale + DynamicLayout.x_translate
+        next_y = next_travel * DynamicLayout.h_scale + DynamicLayout.t
+        if travel >= next_travel:
+            draw(Quad(bl=Vec2(left, y), br=Vec2(right, y), tl=Vec2(next_left, next_y), tr=Vec2(next_right, next_y)))
+        else:
+            draw(Quad(bl=Vec2(next_left, next_y), br=Vec2(next_right, next_y), tl=Vec2(left, y), tr=Vec2(right, y)))
+        left, right, y, travel = next_left, next_right, next_y, next_travel
     return True
 
 

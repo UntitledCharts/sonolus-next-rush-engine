@@ -28,6 +28,7 @@ from sekai.lib.connector import (
     DamageConnectorKind,
     SegmentPresentation,
     SlideConnectorKind,
+    StaticSlideCurve,
     activate_connector_sfx,
     connector_animation_mix,
     connector_outside_view,
@@ -85,6 +86,7 @@ from sekai.lib.timescale_consumer import (
     note_visual_progress,
     register_connector_group_window,
     register_progress_consumer,
+    static_note_progress,
 )
 from sekai.play import input_manager, note
 
@@ -104,6 +106,7 @@ class Connector(PlayArchetype):
     ease_type: EaseType = entity_data()
     shared_stage_transform: bool = entity_data()
     static_slide: bool = entity_data()
+    curve: StaticSlideCurve = entity_data()
     publish_anchor: bool = entity_data()
     head_alpha_frac: float = entity_data()
     tail_alpha_frac: float = entity_data()
@@ -170,12 +173,16 @@ class Connector(PlayArchetype):
             and head.stage_ref.index <= 0
             and head.elevation == 0
             and head.target_time < tail.target_time
+            and not self.ease_over_elevation
+            and self.ease_type in (EaseType.LINEAR, EaseType.IN_QUAD, EaseType.OUT_QUAD)
             and head.size > 0
             and tail.size > 0
             and not self.segment_head.segment_through_judge_line
             and self.segment_head.segment_presentation == SegmentPresentation.DEFAULT
             and self.render_info.base_kind in (ConnectorKind.ACTIVE_NORMAL, ConnectorKind.ACTIVE_CRITICAL)
         )
+        if self.static_slide:
+            self.curve.prepare(self.ease_type, head, tail)
         self.publish_anchor = (
             self.static_slide
             and head.kind == NoteKind.ANCHOR
@@ -270,6 +277,9 @@ class Connector(PlayArchetype):
                 )
                 head.frame_progress.time = current_time
 
+        # A future span can publish motion, but cannot yet own the hitbox or the visible head.
+        if current_time < self.visual_active_interval.start and current_time < self.input_active_interval.start:
+            return
         if self.active_head_ref.index > 0:
             info = self.active_connector_info
             damage = self.render_info.base_kind == ConnectorKind.DAMAGE
@@ -349,6 +359,23 @@ class Connector(PlayArchetype):
                     and time() >= active_tail.target_time
                 ):
                     return
+            if self.static_slide and current_time < head.target_time:
+                if self.render_info.alpha <= 0:
+                    return
+                start = static_note_progress(head, self.head_trajectory_first, current_time)
+                end = static_note_progress(tail, self.tail_trajectory_first, current_time)
+                if draw_static_slide_span(
+                    self.curve,
+                    self.ease_type,
+                    self.render_info,
+                    visual_state,
+                    head,
+                    tail,
+                    start,
+                    end,
+                    self.active_connector_info.animation_mix,
+                ):
+                    return
             self.draw_fake_damage_head()
             if self.render_info.alpha <= 0:
                 return
@@ -400,21 +427,6 @@ class Connector(PlayArchetype):
                 current_time if head_passed else head.target_time,
                 tail.target_time,
                 shared_stage_transform,
-            ):
-                return
-            if (
-                self.static_slide
-                and not head_passed
-                and self.ease_type == EaseType.LINEAR
-                and draw_static_slide_span(
-                    self.render_info,
-                    visual_state,
-                    head,
-                    tail,
-                    head_visual_progress,
-                    tail_visual_progress,
-                    self.active_connector_info.animation_mix,
-                )
             ):
                 return
             if shared_stage_transform:

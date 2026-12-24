@@ -1,16 +1,18 @@
 """Rendering and touch fast paths must preserve frame-dependent state."""
 
 import unittest
-from math import inf
+from math import cos, inf, sin
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock, patch
 
 from sonolus.script.debug import simulation_context
+from sonolus.script.interval import lerp
 
 from sekai.lib import connector as render
-from sekai.lib import sim_line, timescale_consumer
+from sekai.lib import layout, sim_line, timescale_consumer
 from sekai.lib.connector import ConnectorVisualState, SegmentPresentation
+from sekai.lib.ease import EaseType
 from sekai.lib.layer import ZIndexes
 from sekai.lib.layout import IDENTITY_STAGE_SCREEN_TRANSFORM, DynamicLayout
 from sekai.lib.timescale import TrajectoryCache
@@ -24,6 +26,53 @@ class FrameWorkTests(unittest.TestCase):
         self.enterContext(simulation_context())
         DynamicLayout.progress_start = 0
         DynamicLayout.progress_cutoff = 1.1
+
+    def test_static_curve_keeps_general_subdivision_estimate(self):
+        head = SimpleNamespace(lane=-2.5, size=1.5)
+        tail = SimpleNamespace(lane=3.5, size=0.75)
+        DynamicLayout.w_scale = 0.15
+        for kind in (EaseType.LINEAR, EaseType.IN_QUAD, EaseType.OUT_QUAD):
+            curve = +render.StaticSlideCurve
+            curve.prepare(kind, head, tail)
+            for start, end in ((0.1, 0.3), (0.99, 0.95), (0.5, 0.5), (0, 1)):
+                expected = render.connector_curve_detail(kind, 0, 1, 0, 1, 6.75, 5.25, start, end)
+                assert curve.detail(start, end) == expected
+
+    def test_sliced_note_matches_full_projection_with_and_without_rotation(self):
+        DynamicLayout.w_scale = 0.13
+        DynamicLayout.h_scale = -1.5
+        DynamicLayout.t = 0.7
+        DynamicLayout.x_translate = 0.1
+        for angle in (0.0, 0.35):
+            DynamicLayout.rotate_cos = cos(angle)
+            DynamicLayout.rotate_sin = sin(angle)
+            for l, r, travel in ((-6, -4, 0.4), (1, 1.1, 0.83), (0, 0, 1), (-3, 5, 0.95)):
+                left, middle, right = layout.layout_note_body_slices_by_edges(l, r, travel)
+                span = r - l
+                width = max(
+                    ((span - 1) * layout.NOTE_SPAN_WIDTH + layout.NOTE_BASE_WIDTH)
+                    / (2 * layout.NOTE_REFERENCE_LANE_WIDTH),
+                    0,
+                )
+                cap = min(
+                    layout.NOTE_TEXTURE_CAP_WIDTH
+                    / (layout.NOTE_REFERENCE_PIXELS_PER_UNIT * layout.NOTE_REFERENCE_LANE_WIDTH),
+                    width,
+                )
+                fraction = cap / max(2 * width, 1e-9)
+                full = layout.layout_note_body_quad(
+                    (l + r) / 2, span, width, 0, 1 - 2 * layout.NOTE_VERTICAL_INSET, travel
+                )
+                for a, b, outer_l, inner_l, inner_r, outer_r in (
+                    (full.bl, full.br, left.bl, middle.bl, middle.br, right.br),
+                    (full.tl, full.tr, left.tl, middle.tl, middle.tr, right.tr),
+                ):
+                    assert inner_l == lerp(a, b, fraction)
+                    assert inner_r == lerp(b, a, fraction)
+                    assert outer_l == lerp(inner_l, a, layout.NOTE_CAP_INVERSE_SCALE)
+                    assert outer_r == lerp(inner_r, b, layout.NOTE_CAP_INVERSE_SCALE)
+                assert left.br == middle.bl
+                assert middle.tr == right.tl
 
     def test_static_slide_clipping_detail_and_active_blend(self):
         style: Any = SimpleNamespace(
@@ -39,11 +88,13 @@ class FrameWorkTests(unittest.TestCase):
             patch.object(render, "time", return_value=1),
             patch.object(render, "screen", return_value=SimpleNamespace(b=-2, t=2)),
             patch.object(render, "Options", SimpleNamespace(connector_animation=True)),
-            patch.object(render, "connector_curve_detail", side_effect=[1.01, 1, 0]),
+            patch.object(render.StaticSlideCurve, "detail", side_effect=[33, 1, 0]),
         ):
 
             def draw(start: float, end: float, state: ConnectorVisualState = ConnectorVisualState.ACTIVE):
-                return render.draw_static_slide_span(style, state, note, note, start, end, 0.25)
+                return render.draw_static_slide_span(
+                    +render.StaticSlideCurve, EaseType.LINEAR, style, state, note, note, start, end, 0.25
+                )
 
             assert draw(-1, 0)
             assert draw(0.5, 0.5)
@@ -198,6 +249,7 @@ class FrameWorkTests(unittest.TestCase):
             last_visual_state=ConnectorVisualState.WAITING,
             draw_hitbox=Mock(),
             draw_fake_damage_head=Mock(),
+            static_slide=False,
             render_info=SimpleNamespace(alpha=1),
             head=endpoint,
             tail=endpoint,
