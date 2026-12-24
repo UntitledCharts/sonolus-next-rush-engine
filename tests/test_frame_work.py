@@ -1,6 +1,7 @@
 """Rendering and touch fast paths must preserve frame-dependent state."""
 
 import unittest
+from itertools import pairwise
 from math import cos, inf, sin
 from types import SimpleNamespace
 from typing import Any
@@ -27,6 +28,55 @@ class FrameWorkTests(unittest.TestCase):
         DynamicLayout.progress_start = 0
         DynamicLayout.progress_cutoff = 1.1
 
+    def test_projected_guide_error_stays_within_quality_budget(self):
+        # The distance to a chord, measured perpendicular to the edge in screen space.
+        for kind in (EaseType.LINEAR, EaseType.IN_QUAD, EaseType.OUT_QUAD, EaseType.OUT_IN_QUAD, EaseType.IN_OUT_SINE):
+            for dx, dy in ((0.005, 0.3), (0.3, 0.004), (0.08, 0.05), (0.11, 0.041), (1.5, 0.5)):
+                for quality in (0.5, 1, 2):
+                    count = render.elevated_guide_count(kind, dx, dy, quality)
+                    if count == 0:
+                        continue  # delegated to the generic sampler
+                    tolerance = render.CONNECTOR_CURVE_ERROR / (2 * quality**2)
+                    for i in range(count):
+                        lo = render.ease(kind, i / count)
+                        hi = render.ease(kind, (i + 1) / count)
+                        width = (hi - lo) * dx
+                        height = dy / count
+                        length = (width**2 + height**2) ** 0.5
+                        for j in range(1, 32):
+                            f = j / 32
+                            x = (render.ease(kind, (i + f) / count) - lo) * dx
+                            assert abs(x - f * width) * height <= (tolerance + 1e-10) * length
+        assert render.elevated_guide_count(EaseType.OUT_QUAD, 0.05, 0.1, 1) == 3
+        assert render.elevated_guide_count(EaseType.OUT_IN_QUAD, 1, 1, 1) == 0
+
+    def test_projected_guide_preserves_endpoints_depth_and_opacity(self):
+        style: Any = SimpleNamespace(normal_sprite=Mock(), active_sprite=Mock(is_available=True), alpha=0.6, quality=1)
+        head = layout.identity_stage_transform()
+        tail = layout.identity_stage_transform()
+        head.projection.elevation = -0.5
+        tail.projection.elevation = 0.5
+        tail.projection.a12 = 0.2
+        z = ZIndexes(16, 1, 2, 3)
+        DynamicLayout.w_scale = 0.12
+        with (
+            patch.object(render, "approach", return_value=1.0),
+            patch.object(render, "tilt_width_factor", return_value=1.0),
+            patch.object(render, "screen", return_value=SimpleNamespace(b=-1, t=1, l=-1, r=1)),
+        ):
+            assert render.draw_elevated_guide(
+                style, ConnectorVisualState.WAITING, EaseType.IN_OUT_SINE, -1, 1, 1, 1, 0.7, 0.5, 1, head, tail, z, z, 0
+            )
+        calls = style.normal_sprite.draw.call_args_list
+        assert len(calls) > 1
+        assert calls[0].args[0].bl.x == -0.24
+        assert calls[-1].args[0].tr.x == 0.24
+        assert calls[0].kwargs["z"] == (16, 0.5, 2, 3)
+        assert all(call.kwargs["a"] == 0.3 for call in calls)
+        for a, b in pairwise(calls):
+            assert a.args[0].tl == b.args[0].bl
+            assert a.args[0].tr == b.args[0].br
+
     def test_static_curve_keeps_general_subdivision_estimate(self):
         head = SimpleNamespace(lane=-2.5, size=1.5)
         tail = SimpleNamespace(lane=3.5, size=0.75)
@@ -36,7 +86,7 @@ class FrameWorkTests(unittest.TestCase):
             curve.prepare(kind, head, tail)
             for start, end in ((0.1, 0.3), (0.99, 0.95), (0.5, 0.5), (0, 1)):
                 expected = render.connector_curve_detail(kind, 0, 1, 0, 1, 6.75, 5.25, start, end)
-                assert curve.detail(start, end) == expected
+                assert curve.detail(layout.tilt_width_factor(start), layout.tilt_width_factor(end)) == expected
 
     def test_sliced_note_matches_full_projection_with_and_without_rotation(self):
         DynamicLayout.w_scale = 0.13
@@ -120,10 +170,10 @@ class FrameWorkTests(unittest.TestCase):
         skin = Mock()
         with (
             patch.object(sim_line, "group_hide_notes", side_effect=[True, False, False]),
-            patch.object(sim_line, "note_visual_progress", side_effect=[-1, 0.5]) as progress,
+            patch.object(sim_line, "static_note_progress", side_effect=[-1, 0.5]) as progress,
             patch.object(sim_line, "ActiveSkin", skin),
             patch.object(sim_line, "approach", return_value=0.25),
-            patch.object(sim_line, "layout_sim_line") as layout,
+            patch.object(sim_line, "layout_sim_line", return_value=+sim_line.Quad) as layout,
             patch.object(sim_line, "get_z"),
         ):
             for _ in range(3):
@@ -250,6 +300,7 @@ class FrameWorkTests(unittest.TestCase):
             draw_hitbox=Mock(),
             draw_fake_damage_head=Mock(),
             static_slide=False,
+            simple_guide=False,
             render_info=SimpleNamespace(alpha=1),
             head=endpoint,
             tail=endpoint,

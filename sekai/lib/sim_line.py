@@ -1,6 +1,8 @@
 from typing import Any
 
 from sonolus.script.interval import clamp, lerp, unlerp, unlerp_clamped
+from sonolus.script.quad import Quad
+from sonolus.script.vec import Vec2
 
 from sekai.lib.layer import get_z, layers
 from sekai.lib.layout import (
@@ -10,11 +12,12 @@ from sekai.lib.layout import (
     approach,
     get_alpha,
     layout_sim_line,
+    tilt_width_factor,
 )
 from sekai.lib.options import Options
 from sekai.lib.skin import ActiveSkin
 from sekai.lib.timescale import group_hide_notes
-from sekai.lib.timescale_consumer import note_visual_progress
+from sekai.lib.timescale_consumer import note_visual_progress, static_note_progress
 
 
 def sim_line_visible(left_visual_progress: float, right_visual_progress: float) -> bool:
@@ -35,14 +38,23 @@ def draw_static_sim_line(line: Any, now: float):
     left = line.left
     if group_hide_notes(left.timescale_group):
         return
-    progress = note_visual_progress(left, line.left_trajectory_first, line.left_trajectory_second, now)
+    progress = static_note_progress(left, line.left_trajectory_first, now)
     if not DynamicLayout.progress_start <= progress <= DynamicLayout.progress_cutoff:
         return
     travel = approach(progress)
     right = line.right
-    layout = layout_sim_line(
-        left.lane, travel, right.lane, travel, IDENTITY_STAGE_SCREEN_TRANSFORM, IDENTITY_STAGE_SCREEN_TRANSFORM
-    )
+    layout = +Quad
+    w = tilt_width_factor(travel)
+    if DynamicLayout.rotate == 0 and w > 0 and DynamicLayout.w_scale > 0 and left.lane != right.lane:
+        xl = min(left.lane, right.lane) * w * DynamicLayout.w_scale + DynamicLayout.x_translate
+        xr = max(left.lane, right.lane) * w * DynamicLayout.w_scale + DynamicLayout.x_translate
+        y = travel * DynamicLayout.h_scale + DynamicLayout.t
+        h = DynamicLayout.scaled_note_h * w if xl != xr else 0.0
+        layout @= Quad(bl=Vec2(xl, y + h), br=Vec2(xr, y + h), tl=Vec2(xl, y - h), tr=Vec2(xr, y - h))
+    else:
+        layout @= layout_sim_line(
+            left.lane, travel, right.lane, travel, IDENTITY_STAGE_SCREEN_TRANSFORM, IDENTITY_STAGE_SCREEN_TRANSFORM
+        )
     z = get_z(layers.sim_line, left.target_time, (left.lane + right.lane) / 2)
     ActiveSkin.sim_line.draw(layout, z=z.tuple, a=get_alpha(left.target_time))
 

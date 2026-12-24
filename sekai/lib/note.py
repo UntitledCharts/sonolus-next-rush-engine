@@ -668,6 +668,8 @@ def draw_note_body(
     held: bool = False,
     order_lane: float | None = None,
 ):
+    if sprites.middle.id < 0 and sprites.render_type in (BodyRenderType.SLIM_FALLBACK, BodyRenderType.NORMAL_FALLBACK):
+        return
     a = min(get_alpha(target_time) * note_alpha, 1.0)
     lane_start = (lane - size if order_lane is None else order_lane) + NOTE_REFERENCE_LANES / 2
     z = get_note_z(

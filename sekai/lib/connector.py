@@ -839,9 +839,7 @@ class StaticSlideCurve(Record):
         self.lane_change = max(abs(left), abs(right))
         self.slope, self.curvature = ease_derivative_bounds(kind, 0, 1)
 
-    def detail(self, a: float, b: float) -> float:
-        start = tilt_width_factor(a)
-        end = tilt_width_factor(b)
+    def detail(self, start: float, end: float) -> float:
         if self.lane_change == 0 or min(start, end) <= 0:
             return 0.0
         width = max(start, end) * DynamicLayout.w_scale
@@ -861,13 +859,17 @@ def draw_static_slide_span(
     mix: float,
 ) -> bool:
     """Render a complete linear or quadratic span without masks or stage transforms."""
-    low = min(start, end)
-    high = max(start, end)
-    if start == end or high <= DynamicLayout.progress_start or low >= DynamicLayout.progress_cutoff:
+    if start <= DynamicLayout.progress_start and end <= DynamicLayout.progress_start:
         return True
-    if low < DynamicLayout.progress_start or high > DynamicLayout.progress_cutoff:
-        return False
-    if DynamicLayout.rotate != 0:
+    if start == end or (start >= DynamicLayout.progress_cutoff and end >= DynamicLayout.progress_cutoff):
+        return True
+    if (
+        start < DynamicLayout.progress_start
+        or end < DynamicLayout.progress_start
+        or start > DynamicLayout.progress_cutoff
+        or end > DynamicLayout.progress_cutoff
+        or DynamicLayout.rotate != 0
+    ):
         return False
     cache = +ApproachCache
     cache.prepare()
@@ -878,7 +880,9 @@ def draw_static_slide_span(
     # Leave clipped edges to the inverse approach calculation.
     if min(y0, y1) <= screen().b or max(y0, y1) >= screen().t:
         return False
-    detail = curve.detail(a, b)
+    wa = tilt_width_factor(a)
+    wb = tilt_width_factor(b)
+    detail = curve.detail(wa, wb)
     count = ceil(detail * style.quality)
     if count > CONNECTOR_CURVE_PIECE_THRESHOLD:
         return False
@@ -900,7 +904,14 @@ def draw_static_slide_span(
             style.active_sprite.draw(quad, z=(z.z1, z.z2, z.z3, style.active_z4), a=active)
 
     if count <= 1:
-        draw(layout_slide_connector_segment(head.lane, head.size, a, tail.lane, tail.size, b))
+        p0 = Vec2((head.lane - head.size) * wa * DynamicLayout.w_scale + DynamicLayout.x_translate, y0)
+        p1 = Vec2((head.lane + head.size) * wa * DynamicLayout.w_scale + DynamicLayout.x_translate, y0)
+        p2 = Vec2((tail.lane - tail.size) * wb * DynamicLayout.w_scale + DynamicLayout.x_translate, y1)
+        p3 = Vec2((tail.lane + tail.size) * wb * DynamicLayout.w_scale + DynamicLayout.x_translate, y1)
+        if a >= b:
+            draw(Quad(bl=p0, br=p1, tl=p2, tr=p3))
+        else:
+            draw(Quad(bl=p2, br=p3, tl=p0, tr=p1))
         return True
 
     # Keep the same samples as the general renderer. Share each edge with
@@ -927,6 +938,99 @@ def draw_static_slide_span(
         else:
             draw(Quad(bl=Vec2(next_left, next_y), br=Vec2(next_right, next_y), tl=Vec2(left, y), tr=Vec2(right, y)))
         left, right, y, travel = next_left, next_right, next_y, next_travel
+    return True
+
+
+def elevated_guide_count(kind: EaseType, dx: float, dy: float, quality: float) -> int:
+    """Conservative screen-space chord error for a monotone guide at fixed depth."""
+    if kind == EaseType.LINEAR or quality <= 0 or dx == 0 or dy == 0:
+        return 1
+    tolerance = CONNECTOR_CURVE_ERROR / (2 * quality * quality)
+    # A horizontal deviation d projects to d * dy / hypot(dy, dx * chord_slope).
+    # For a single chord the exact normalized peaks are 1/4, 1/8 and <0.106.
+    peak = 0.25
+    if kind == EaseType.IN_OUT_SINE:
+        peak = 0.106
+    elif kind == EaseType.OUT_IN_QUAD:
+        peak = 0.125
+    if dx * dy * peak <= tolerance * sqrt(dx * dx + dy * dy):
+        return 1
+    if kind == EaseType.OUT_IN_QUAD:
+        # The inflection needs nonuniform sampling for larger strokes.
+        return 0
+    # Equal intervals have horizontal error <= max(abs(f'')) / (8*n*n).
+    # The shallowest chord is adjacent to a stationary endpoint.
+    sine = kind == EaseType.IN_OUT_SINE
+    bound = pi * pi / 16 if sine else 0.25
+    count = ceil(sqrt(dx * bound / tolerance))
+    if count > 32:
+        return 0
+    while count > 2:
+        n = count - 1
+        slope = n * (1 - cos(pi / n)) / 2 if sine else 1 / n
+        if dx * dy * bound > tolerance * n * n * sqrt(dy * dy + (dx * slope) ** 2):
+            break
+        count = n
+    return max(2, count)
+
+
+def draw_elevated_guide(
+    style: ConnectorRenderInfo,
+    state: ConnectorVisualState,
+    kind: EaseType,
+    lane0: float,
+    size0: float,
+    lane1: float,
+    size1: float,
+    progress: float,
+    alpha: float,
+    target: float,
+    head: StageTransform,
+    tail: StageTransform,
+    z: ZIndexes,
+    za: ZIndexes,
+    animation_start: float,
+) -> bool:
+    opacity = clamp(get_alpha(target) * alpha * style.alpha, 0, 1)
+    if opacity <= 0:
+        return True
+    travel = approach(progress)
+    width = tilt_width_factor(travel)
+    y = travel * DynamicLayout.h_scale + DynamicLayout.t
+    y0 = head.projection.a11 * y + (head.projection.a12 + head.ty)
+    y1 = tail.projection.a11 * y + (tail.projection.a12 + tail.ty)
+    if y0 == y1:
+        return False
+    if max(y0, y1) < screen().b or min(y0, y1) > screen().t:
+        return True
+
+    def x(lane: float) -> float:
+        return lane * width * DynamicLayout.w_scale + DynamicLayout.x_translate + head.tx
+
+    l0, r0 = x(lane0 - size0), x(lane0 + size0)
+    l1, r1 = x(lane1 - size1), x(lane1 + size1)
+    if max(r0, r1) < screen().l or min(l0, l1) > screen().r:
+        return True
+    count = elevated_guide_count(kind, max(abs(l1 - l0), abs(r1 - r0)), abs(y1 - y0), style.quality)
+    if count == 0:
+        return False
+    animate = state == ConnectorVisualState.ACTIVE and style.active_sprite.is_available and Options.connector_animation
+    normal, active = opacity, 0.0
+    if animate:
+        normal, active = connector_opacities(opacity, connector_animation_mix(animation_start))
+    h0, h1 = head.projection.elevation, tail.projection.elevation
+    left, right, height, depth = l0, r0, y0, h0
+    for i in range(1, count + 1):
+        frac = i / count
+        f = 1.0 if i == count else ease(kind, frac)
+        nl, nr = lerp(l0, l1, f), lerp(r0, r1, f)
+        ny, nd = lerp(y0, y1, frac), lerp(h0, h1, frac)
+        layer = min(depth, nd)
+        quad = Quad(bl=Vec2(left, height), br=Vec2(right, height), tl=Vec2(nl, ny), tr=Vec2(nr, ny))
+        style.normal_sprite.draw(quad, z=(z.z1, z.z2 + layer, z.z3, z.z4), a=normal)
+        if animate:
+            style.active_sprite.draw(quad, z=(za.z1, za.z2 + layer, za.z3, za.z4), a=active)
+        left, right, height, depth = nl, nr, ny, nd
     return True
 
 
@@ -967,6 +1071,7 @@ def draw_connector(
     animation_start_time: float | None = None,
     screen_transform: ConnectorScreenTransform | None = None,
     unattached_endpoints: bool = False,
+    same_stage: bool = False,
     visibility_checked: bool = False,
 ):
     if animation_start_time is None:
@@ -1080,6 +1185,53 @@ def draw_connector(
             # With a common depth, projection and rotation, the two screen edges
             # are affine in the lane interpolation. Attachments can have hidden
             # parent elevations, so matching endpoint projections alone isn't enough.
+            # With one unrotated stage and no height clamp, elevation is affine in
+            # screen Y. Interpolate projected edges instead of re-projecting every sample.
+            if (
+                elevation_dynamic
+                and unattached_endpoints
+                and same_stage
+                and is_guide_connector(base_kind)
+                and head_target_time == tail_target_time
+                and head_visual_progress == tail_visual_progress
+                and DynamicLayout.progress_start <= head_visual_progress <= DynamicLayout.progress_cutoff
+                and head_alpha == tail_alpha
+                and head_size > 0
+                and tail_size > 0
+                and head_ease_frac == 0
+                and tail_ease_frac == 1
+                and ease_type
+                in (EaseType.LINEAR, EaseType.IN_QUAD, EaseType.OUT_QUAD, EaseType.IN_OUT_SINE, EaseType.OUT_IN_QUAD)
+                and not (head_mask is not None and head_mask.enabled)
+                and not (tail_mask is not None and tail_mask.enabled)
+                and DynamicLayout.rotate == 0
+                and head_transform is not None
+                and tail_transform is not None
+                and head_transform.sr == 0
+                and tail_transform.sr == 0
+                and head_transform.tx == tail_transform.tx
+                and head_transform.ty == tail_transform.ty
+                and head_transform.projection.a11 > 0
+                and tail_transform.projection.a11 > 0
+                and draw_elevated_guide(
+                    render_info,
+                    visual_state,
+                    ease_type,
+                    head_lane,
+                    head_size,
+                    tail_lane,
+                    tail_size,
+                    head_visual_progress,
+                    head_alpha,
+                    head_target_time,
+                    head_transform,
+                    tail_transform,
+                    z_normal,
+                    z_active,
+                    animation_start_time,
+                )
+            ):
+                return
             if (
                 elevation_dynamic
                 and unattached_endpoints
@@ -2846,6 +2998,7 @@ def draw_lane_fade(
     active_sprite: Sprite,
     z_normal: ZIndexes,
     z_active: ZIndexes,
+    target_lane: float | None = None,
 ):
     step = 1 / count
     travel = start_travel
@@ -2863,8 +3016,9 @@ def draw_lane_fade(
         progress = lerp(start_progress, end_progress, sample)
         next_travel = end_travel if progress == end_progress else approach_cache.at(progress)
         next_width = tilt_width_factor(next_travel)
-        next_left = (lane - size) * next_width * DynamicLayout.w_scale + DynamicLayout.x_translate
-        next_right = (lane + size) * next_width * DynamicLayout.w_scale + DynamicLayout.x_translate
+        next_lane = lane if target_lane is None else lerp(lane, target_lane, frac)
+        next_left = (next_lane - size) * next_width * DynamicLayout.w_scale + DynamicLayout.x_translate
+        next_right = (next_lane + size) * next_width * DynamicLayout.w_scale + DynamicLayout.x_translate
         next_y = next_travel * DynamicLayout.h_scale + DynamicLayout.t
         next_alpha = lerp(head_alpha, tail_alpha, frac)
         next_target = lerp(head_time, tail_time, frac)
@@ -2888,6 +3042,78 @@ def draw_lane_fade(
                 normal_sprite.draw(layout, z=z_normal.tuple, a=a)
         left, right, y = next_left, next_right, next_y
         travel, alpha, target = next_travel, next_alpha, next_target
+
+
+def draw_static_guide(
+    curve: StaticSlideCurve, style: ConnectorRenderInfo, head: Any, tail: Any, start: float, end: float
+) -> bool:
+    if (
+        start == end
+        or max(start, end) <= DynamicLayout.progress_start
+        or min(start, end) >= DynamicLayout.progress_cutoff
+    ):
+        return True
+    if (
+        DynamicLayout.rotate != 0
+        or min(start, end) < DynamicLayout.progress_start
+        or max(start, end) > DynamicLayout.progress_cutoff
+    ):
+        return False
+    cache = +ApproachCache
+    cache.prepare()
+    a = cache.at(start)
+    b = cache.at(end)
+    y0 = a * DynamicLayout.h_scale + DynamicLayout.t
+    y1 = b * DynamicLayout.h_scale + DynamicLayout.t
+    if min(y0, y1) <= screen().b or max(y0, y1) >= screen().t:
+        return False
+    if linear_guide_is_horizontally_off_screen(head.lane, head.size, tail.lane, tail.size, a, b, None, False):
+        return True
+    detail = curve.detail(tilt_width_factor(a), tilt_width_factor(b))
+    if ceil(detail * style.quality) > CONNECTOR_CURVE_PIECE_THRESHOLD:
+        return False
+    alpha_range = abs(tail.segment_alpha - head.segment_alpha) * style.alpha
+    if min(head.segment_alpha, tail.segment_alpha) * style.alpha >= 1:
+        alpha_range = 0.0
+    minimum_span = max(
+        ceil(detail * style.quality) * CONNECTOR_MIN_SEGMENT_LENGTH,
+        ceil(alpha_range / (2 * CONNECTOR_ALPHA_ERROR) * style.quality) * CONNECTOR_ALPHA_SEGMENT_LENGTH,
+    )
+    length = inf
+    if abs((b - a) * DynamicLayout.h_scale) * style.quality < minimum_span:
+        length = connector_span_length(head.lane, head.size, a, tail.lane, tail.size, b, has_transform=False)
+    count = connector_segment_count(detail, alpha_range, style.quality, length)
+    base = head.active_head_ref.get().target_time if head.active_head_ref.index > 0 else head.target_time
+    state = ConnectorVisualState.ACTIVE if time() > base + 0.125 else ConnectorVisualState.WAITING
+    z = +style.z_normal
+    z.z3 -= time()
+    za = +z
+    za.z4 = style.active_z4
+    draw_lane_fade(
+        head.lane,
+        head.size,
+        count,
+        start,
+        end,
+        a,
+        b,
+        cache,
+        0.0,
+        1.0,
+        head.segment_alpha,
+        tail.segment_alpha,
+        style.alpha,
+        head.target_time,
+        tail.target_time,
+        base,
+        state,
+        style.normal_sprite,
+        style.active_sprite,
+        z,
+        za,
+        target_lane=tail.lane,
+    )
+    return True
 
 
 def connector_animation_mix(animation_start_time: float) -> float:

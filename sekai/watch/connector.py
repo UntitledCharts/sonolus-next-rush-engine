@@ -428,6 +428,7 @@ class WatchConnector(WatchArchetype):
                 head_mask=head_mask,
                 tail_mask=tail_mask,
                 ease_over_elevation=self.ease_over_elevation,
+                same_stage=head.stage_ref.index == tail.stage_ref.index,
                 unattached_endpoints=self.ease_over_elevation
                 and not head_passed
                 and not head.is_attached

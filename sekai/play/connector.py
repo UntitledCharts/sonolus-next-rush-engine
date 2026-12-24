@@ -39,6 +39,7 @@ from sekai.lib.connector import (
     destroy_looped_sfx,
     draw_connector,
     draw_connector_slot_glow_effect,
+    draw_static_guide,
     draw_static_slide_span,
     get_connector_alpha_frac,
     get_connector_base_kind,
@@ -49,6 +50,7 @@ from sekai.lib.connector import (
     get_connector_sfx_kind,
     inactive_connector_sfx_times,
     is_fake_active_connector,
+    is_guide_connector,
     is_sfx_connector,
     should_show_connector_hitbox,
     spawn_connector_slot_particles,
@@ -60,7 +62,9 @@ from sekai.lib.connector import (
 from sekai.lib.ease import EaseType, is_in_step_ease, safe_unlerp_clamped
 from sekai.lib.initialization import schedule_connector_sfx_after_notes
 from sekai.lib.layout import (
+    DynamicLayout,
     ElevationTransformPreparation,
+    Layout,
     StageScreenTransform,
     StageTransform,
     blend_stage_transform,
@@ -106,8 +110,11 @@ class Connector(PlayArchetype):
     ease_type: EaseType = entity_data()
     shared_stage_transform: bool = entity_data()
     static_slide: bool = entity_data()
+    simple_guide: bool = entity_data()
     curve: StaticSlideCurve = entity_data()
     publish_anchor: bool = entity_data()
+    simple_tail: bool = entity_data()
+    timed_slide: bool = entity_data()
     head_alpha_frac: float = entity_data()
     tail_alpha_frac: float = entity_data()
     start_time: float = entity_data()
@@ -181,8 +188,33 @@ class Connector(PlayArchetype):
             and self.segment_head.segment_presentation == SegmentPresentation.DEFAULT
             and self.render_info.base_kind in (ConnectorKind.ACTIVE_NORMAL, ConnectorKind.ACTIVE_CRITICAL)
         )
+        self.simple_guide = (
+            self.active_head_ref.index <= 0
+            and self.active_tail_ref.index <= 0
+            and self.shared_stage_transform
+            and self.head_ref.index == self.segment_head_ref.index
+            and self.tail_ref.index == self.segment_tail_ref.index
+            and head.stage_ref.index <= 0
+            and head.elevation == 0
+            and head.target_time < tail.target_time
+            and not self.ease_over_elevation
+            and self.ease_type == EaseType.LINEAR
+            and head.size == tail.size
+            and head.size > 0
+            and not head.segment_through_judge_line
+            and head.segment_presentation == SegmentPresentation.DEFAULT
+            and is_guide_connector(self.render_info.base_kind)
+            and 0 <= head.segment_alpha <= 1
+            and 0 <= tail.segment_alpha <= 1
+        )
+        if self.simple_guide:
+            self.curve.prepare(self.ease_type, head, tail)
         if self.static_slide:
             self.curve.prepare(self.ease_type, head, tail)
+            self.simple_tail = self.active_tail_ref.index <= 0 or (
+                not self.active_tail.is_scored and self.active_tail.kind == NoteKind.ANCHOR
+            )
+            self.timed_slide = head.timescale_group.index <= 0 and tail.timescale_group.index <= 0
         self.publish_anchor = (
             self.static_slide
             and head.kind == NoteKind.ANCHOR
@@ -326,6 +358,46 @@ class Connector(PlayArchetype):
         adj_time = offset_adjusted_time()
         if current_time >= self.start_time:
             self.draw_hitbox()
+        if (
+            self.static_slide
+            and current_time < self.visual_active_interval.start
+            and current_time < self.tail.target_time
+        ):
+            info = self.active_connector_info
+            state = ConnectorVisualState.WAITING
+            if info.is_active:
+                state = ConnectorVisualState.ACTIVE
+            elif info.head_judgment_frame != 0 or (
+                not self.active_head.is_scored and adj_time >= self.active_head.target_time
+            ):
+                state = ConnectorVisualState.INACTIVE
+            if state != self.last_visual_state:
+                self.last_visual_state = state
+                Streams.connector_visual_states[self.index][adj_time] = state
+            if current_time < self.start_time or self.render_info.alpha <= 0:
+                return
+            head = self.head
+            tail = self.tail
+            if self.timed_slide:
+                start = 1.0 - (head.target_time - current_time) / Layout.default_preempt
+                end = 1.0 - (tail.target_time - current_time) / Layout.default_preempt
+            else:
+                start = static_note_progress(head, self.head_trajectory_first, current_time)
+                end = static_note_progress(tail, self.tail_trajectory_first, current_time)
+            if start <= DynamicLayout.progress_start and end <= DynamicLayout.progress_start:
+                return
+            if group_hide_notes(self.segment_head.timescale_group):
+                return
+            if not self.simple_tail:
+                active_tail = self.active_tail
+                if (active_tail.is_scored and active_tail.is_despawned) or (
+                    not active_tail.is_scored and current_time >= active_tail.target_time
+                ):
+                    return
+            if draw_static_slide_span(
+                self.curve, self.ease_type, self.render_info, state, head, tail, start, end, info.animation_mix
+            ):
+                return
         if current_time < self.visual_active_interval.end or self.segment_head.segment_through_judge_line:
             head = self.head
             tail = self.tail
@@ -359,28 +431,16 @@ class Connector(PlayArchetype):
                     and time() >= active_tail.target_time
                 ):
                     return
-            if self.static_slide and current_time < head.target_time:
-                if self.render_info.alpha <= 0:
-                    return
-                start = static_note_progress(head, self.head_trajectory_first, current_time)
-                end = static_note_progress(tail, self.tail_trajectory_first, current_time)
-                if draw_static_slide_span(
-                    self.curve,
-                    self.ease_type,
-                    self.render_info,
-                    visual_state,
-                    head,
-                    tail,
-                    start,
-                    end,
-                    self.active_connector_info.animation_mix,
-                ):
-                    return
             self.draw_fake_damage_head()
             if self.render_info.alpha <= 0:
                 return
             if current_time >= tail.target_time and not segment_head.segment_through_judge_line:
                 return
+            if self.simple_guide and current_time < head.target_time:
+                g0 = static_note_progress(head, self.head_trajectory_first, current_time)
+                g1 = static_note_progress(tail, self.tail_trajectory_first, current_time)
+                if draw_static_guide(self.curve, self.render_info, head, tail, g0, g1):
+                    return
             shared_stage_transform = self.shared_stage_transform
             # Shared, unattached endpoints have one stage alpha. Defer that lookup
             # until their progress test passes, without skipping input or replay updates.
@@ -556,6 +616,7 @@ class Connector(PlayArchetype):
                 head_mask=head_mask,
                 tail_mask=tail_mask,
                 ease_over_elevation=self.ease_over_elevation,
+                same_stage=head.stage_ref.index == tail.stage_ref.index,
                 unattached_endpoints=self.ease_over_elevation
                 and not head_passed
                 and not head.is_attached
