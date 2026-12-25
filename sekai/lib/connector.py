@@ -1091,7 +1091,7 @@ def draw_elevated_guide(
     animate = state == ConnectorVisualState.ACTIVE and style.active_sprite.is_available and Options.connector_animation
     normal, active = opacity, 0.0
     if animate:
-        normal, active = connector_opacities(opacity, connector_animation_mix(animation_start))
+        normal, active = guide_opacities(opacity, connector_animation_mix(animation_start))
     h0, h1 = head.projection.elevation, tail.projection.elevation
     left, right, height, depth = l0, r0, y0, h0
     for i in range(1, count + 1):
@@ -1101,8 +1101,9 @@ def draw_elevated_guide(
         ny, nd = lerp(y0, y1, frac), lerp(h0, h1, frac)
         layer = min(depth, nd)
         quad = Quad(bl=Vec2(left, height), br=Vec2(right, height), tl=Vec2(nl, ny), tr=Vec2(nr, ny))
-        style.normal_sprite.draw(quad, z=(z.z1, z.z2 + layer, z.z3, z.z4), a=normal)
-        if animate:
+        if normal > 0:
+            style.normal_sprite.draw(quad, z=(z.z1, z.z2 + layer, z.z3, z.z4), a=normal)
+        if active > 0:
             style.active_sprite.draw(quad, z=(za.z1, za.z2 + layer, za.z3, za.z4), a=active)
         left, right, height, depth = nl, nr, ny, nd
     return True
@@ -1709,6 +1710,7 @@ def draw_connector_default_segment(
     elevation_transform: ElevationTransform | None = None,
     start_elevation_frac: float = 0.0,
     end_elevation_frac: float = 1.0,
+    guide: bool = False,
 ):
     if base_a <= 0:
         render_cache.edge_valid = False
@@ -1769,6 +1771,7 @@ def draw_connector_default_segment(
         segment_z_active,
         base_a,
         segment_head_target_time,
+        guide,
     )
 
 
@@ -2806,6 +2809,7 @@ def draw_connector_default(
                     segment_z_active,
                     base_a,
                     animation_start_time=segment_head_target_time,
+                    guide=is_guide_connector(kind),
                 )
             else:
                 draw_connector_quad(
@@ -2817,6 +2821,7 @@ def draw_connector_default(
                     z_active,
                     base_a,
                     animation_start_time=segment_head_target_time,
+                    guide=is_guide_connector(kind),
                 )
         return
 
@@ -2864,6 +2869,7 @@ def draw_connector_default(
     segment_count = connector_segment_count(geometry_detail, alpha_range, quality, path_length)
     if len(circular_fracs) > 0:
         segment_count = len(circular_fracs)
+    guide = is_guide_connector(kind)
     # A straight fade needs the original approach and alpha samples, but
     # no per-slice easing, attachment, mask or transform resolution.
     if (
@@ -2900,6 +2906,7 @@ def draw_connector_default(
             active_sprite,
             z_normal,
             z_active,
+            pair_slices=can_pair_guide_slices(segment_count, geometry_detail, alpha_range, quality),
         )
         return
     # Use fewer segments where the curve bends less.
@@ -2938,7 +2945,30 @@ def draw_connector_default(
             piece_counts.clear()
     if len(piece_counts) == 0:
         piece_counts.append(segment_count)
-    cache_edges = segment_count > 1
+    # Only merge an evenly sampled fade. Preserve all mask intersections,
+    # nonuniform samples, stage depth changes and zero-width tips.
+    pair_guide = (
+        guide
+        and not has_transform
+        and not mask_enabled
+        and not render_cache.camera_rotated
+        and not ease_over_elevation
+        and len(piece_counts) == 1
+        and len(circular_fracs) == 0
+        and EaseType.LINEAR <= ease_type <= EaseType.OUT_QUAD
+        and 0 <= head_ease_frac <= 1
+        and 0 <= tail_ease_frac <= 1
+        and constant_interp_frac <= 1
+        and min(head_size, tail_size) > 0
+        and min(start_alpha, end_alpha) >= 0
+        and can_pair_guide_slices(segment_count, 0, alpha_range, quality)
+        and DynamicLayout.stage_tilt == 1
+        and not Options.alternative_approach_curve
+        and min(start_travel, end_travel) > 0
+        and abs(log(end_travel / start_travel)) < segment_count
+    )
+    mid_lane, mid_size, mid_travel = 0.0, 0.0, 0.0
+    cache_edges = segment_count > 1 and not pair_guide
     piece_size = 1 / len(piece_counts)
     for piece in range(len(piece_counts)):
         piece_start = piece * piece_size
@@ -2961,6 +2991,9 @@ def draw_connector_default(
             )
             next_lane = lerp(head_lane, tail_lane, next_interp_frac)
             next_size = lerp(head_size, tail_size, next_interp_frac)
+            if pair_guide and piece_segment % 2 and piece_segment < segment_count:
+                mid_lane, mid_size, mid_travel = next_lane, next_size, next_travel
+                continue
             next_alpha = lerp(head_alpha, tail_alpha, next_frac)
             next_target_time = lerp(head_target_time, tail_target_time, next_frac)
 
@@ -2978,6 +3011,23 @@ def draw_connector_default(
                 segment_mask_enabled = mask_status == ConnectorMaskStatus.NEEDS_CLIPPING
             if not segment_visible:
                 render_cache.edge_valid = False
+            elif pair_guide and piece_segment % 2 == 0:
+                draw_guide_pair(
+                    layout_slide_connector_segment(
+                        last_lane, last_size, last_travel, next_lane, next_size, next_travel
+                    ),
+                    mid_lane,
+                    mid_size,
+                    mid_travel,
+                    quality,
+                    base_a,
+                    segment_head_target_time,
+                    visual_state,
+                    normal_sprite,
+                    active_sprite,
+                    z_normal,
+                    z_active,
+                )
             elif segment_mask_enabled:
                 assert head_mask is not None
                 assert tail_mask is not None
@@ -3031,6 +3081,7 @@ def draw_connector_default(
                     head_transform=head_transform,
                     tail_transform=tail_transform,
                     render_cache=render_cache,
+                    guide=guide,
                     cache_edges=cache_edges,
                     ease_over_elevation=ease_over_elevation,
                     elevation_transform=elevation_transform,
@@ -3048,6 +3099,50 @@ def draw_connector_default(
             last_target_time = next_target_time
             last_interp_frac = next_interp_frac
             last_elevation_frac = next_elevation_frac
+
+
+def draw_guide_pair(
+    quad: Quad,
+    lane: float,
+    size: float,
+    travel: float,
+    quality: float,
+    alpha: float,
+    animation_start: float,
+    state: ConnectorVisualState,
+    normal_sprite: Sprite,
+    active_sprite: Sprite,
+    z_normal: ZIndexes,
+    z_active: ZIndexes,
+):
+    # For a curved pair keep the original projected middle edge as the
+    # second of three vertices on each side of one two-segment draw.
+    width = tilt_width_factor(travel) * DynamicLayout.w_scale
+    y = travel * DynamicLayout.h_scale + DynamicLayout.t
+    f = safe_unlerp_clamped(quad.bl.y, quad.tl.y, y, 0.5)
+    dl = (lane - size) * width + DynamicLayout.x_translate - lerp(quad.bl.x, quad.tl.x, f)
+    dr = (lane + size) * width + DynamicLayout.x_translate - lerp(quad.br.x, quad.tr.x, f)
+    normal, active = alpha, 0.0
+    if state == ConnectorVisualState.ACTIVE and active_sprite.is_available and Options.connector_animation:
+        normal, active = guide_opacities(alpha, connector_animation_mix(animation_start))
+    elif state == ConnectorVisualState.INACTIVE:
+        normal *= 0.5
+    if max(abs(dl), abs(dr)) * max(1.0, quality) ** 2 <= CONNECTOR_CURVE_ERROR / 2:
+        if normal > 0:
+            normal_sprite.draw(quad, z=z_normal.tuple, a=normal)
+        if active > 0:
+            active_sprite.draw(quad, z=z_active.tuple, a=active)
+        return
+    # The adjacent travel ratio is bounded to (1/e, e), so the control
+    # height 2*f - 1/2 lies inside the quad, even for reversed scroll.
+    v = 2 * f - 0.5
+    scale = 4 / lerp(quad.br.x - quad.bl.x, quad.tr.x - quad.tl.x, v)
+    cp1 = Vec2(-1 + dl * scale, 2 * v - 1)
+    cp2 = Vec2(1 + dr * scale, 2 * v - 1)
+    if normal > 0:
+        normal_sprite.draw_curved_lr(quad, cp1, cp2, 2, z=z_normal.tuple, a=normal)
+    if active > 0:
+        active_sprite.draw_curved_lr(quad, cp1, cp2, 2, z=z_active.tuple, a=active)
 
 
 def draw_lane_fade(
@@ -3112,9 +3207,7 @@ def draw_lane_fade(
                     bl=Vec2(next_left, next_y), br=Vec2(next_right, next_y), tl=Vec2(left, y), tr=Vec2(right, y)
                 )
             if animate:
-                normal_alpha, active_alpha = connector_opacities(a, mix)
-                normal_sprite.draw(layout, z=z_normal.tuple, a=normal_alpha)
-                active_sprite.draw(layout, z=z_active.tuple, a=active_alpha)
+                draw_animated_guide(layout, normal_sprite, active_sprite, z_normal, z_active, a, mix)
             else:
                 normal_sprite.draw(layout, z=z_normal.tuple, a=a)
         left, right, y = next_left, next_right, next_y
@@ -3177,19 +3270,9 @@ def draw_stage_guide(style: ConnectorRenderInfo, head: Any, start: float, end: f
     if time() > head.target_time + 0.125 and Options.connector_animation and style.active_sprite.is_available:
         za = +z
         za.z4 = style.active_z4
-        normal, active = connector_opacities(opacity, connector_animation_mix(head.target_time))
-        # Near a crossfade endpoint, use the dominant color with the combined
-        # source-over opacity. The default guide swatches differ by <= 44/255,
-        # so dropping a weight <= 1/64 changes a channel by < one 8-bit step.
-        if min(normal, active) <= 1 / 64:
-            combined = normal + active * (1 - normal)
-            if normal >= active:
-                style.normal_sprite.draw(quad, z=z.tuple, a=combined)
-            else:
-                style.active_sprite.draw(quad, z=za.tuple, a=combined)
-        else:
-            style.normal_sprite.draw(quad, z=z.tuple, a=normal)
-            style.active_sprite.draw(quad, z=za.tuple, a=active)
+        draw_animated_guide(
+            quad, style.normal_sprite, style.active_sprite, z, za, opacity, connector_animation_mix(head.target_time)
+        )
     else:
         style.normal_sprite.draw(quad, z=z.tuple, a=opacity)
 
@@ -3197,9 +3280,9 @@ def draw_stage_guide(style: ConnectorRenderInfo, head: Any, start: float, end: f
 def can_pair_guide_slices(count: int, detail: float, alpha_range: float, quality: float) -> bool:
     # Merge only complete pairs on the original grid. The last odd slice
     # retains its own midpoint. Keep the geometric quality budget and limit
-    # the opacity change from either original midpoint to 2/255 at 100%.
+    # the opacity change from either original midpoint to 3/255 at 100%.
     quality = max(1.0, quality)
-    return count >= 2 and count >= 2 * detail * quality and alpha_range * quality <= (4 / 255) * count
+    return count >= 2 and count >= 2 * detail * quality and alpha_range * quality <= (6 / 255) * count
 
 
 def draw_static_guide(
@@ -3285,6 +3368,36 @@ def connector_opacities(a: float, mix: float) -> tuple[float, float]:
     return normal, active
 
 
+def guide_opacities(alpha: float, mix: float) -> tuple[float, float]:
+    # The default flat guide swatches differ by at most 44/255 per channel.
+    # Fold a faint layer into the dominant one with source-over opacity.
+    # Keep textured hold sprites on the original two-layer path.
+    normal, active = connector_opacities(alpha, mix)
+    if min(normal, active) <= 1 / 48:
+        combined = normal + active * (1 - normal)
+        if normal >= active:
+            normal, active = combined, 0.0
+        else:
+            normal, active = 0.0, combined
+    return normal, active
+
+
+def draw_animated_guide(
+    layout: QuadLike,
+    normal_sprite: Sprite,
+    active_sprite: Sprite,
+    z_normal: ZIndexes,
+    z_active: ZIndexes,
+    alpha: float,
+    mix: float,
+):
+    normal, active = guide_opacities(alpha, mix)
+    if normal > 0:
+        normal_sprite.draw(layout, z=z_normal.tuple, a=normal)
+    if active > 0:
+        active_sprite.draw(layout, z=z_active.tuple, a=active)
+
+
 def draw_connector_full_screen(
     kind: ConnectorKind,
     visual_state: ConnectorVisualState,
@@ -3307,7 +3420,15 @@ def draw_connector_full_screen(
     base_a = clamp(get_alpha(time()) * judge_alpha * alpha_option, 0, 1)
     if base_a > 0:
         draw_connector_quad(
-            screen(), visual_state, normal_sprite, active_sprite, z_normal, z_active, base_a, animation_start_time
+            screen(),
+            visual_state,
+            normal_sprite,
+            active_sprite,
+            z_normal,
+            z_active,
+            base_a,
+            animation_start_time,
+            is_guide_connector(kind),
         )
 
 
@@ -3357,9 +3478,7 @@ def draw_straight_guide(
                     tr=Vec2(right_x, top),
                 )
                 if animate:
-                    normal_alpha, active_alpha = connector_opacities(a, mix)
-                    style.normal_sprite.draw(layout, z=z_normal.tuple, a=normal_alpha)
-                    style.active_sprite.draw(layout, z=z_active.tuple, a=active_alpha)
+                    draw_animated_guide(layout, style.normal_sprite, style.active_sprite, z_normal, z_active, a, mix)
                 else:
                     style.normal_sprite.draw(layout, z=z_normal.tuple, a=a)
             bottom = top
@@ -3377,9 +3496,7 @@ def draw_straight_guide(
         if a > 0:
             layout = Quad(bl=left, br=right, tl=next_left, tr=next_right)
             if animate:
-                normal_alpha, active_alpha = connector_opacities(a, mix)
-                style.normal_sprite.draw(layout, z=z_normal.tuple, a=normal_alpha)
-                style.active_sprite.draw(layout, z=z_active.tuple, a=active_alpha)
+                draw_animated_guide(layout, style.normal_sprite, style.active_sprite, z_normal, z_active, a, mix)
             else:
                 style.normal_sprite.draw(layout, z=z_normal.tuple, a=a)
         left @= next_left
@@ -3396,10 +3513,15 @@ def draw_connector_quad(
     z_active: ZIndexes,
     base_a: float,
     animation_start_time: float = 0.0,
+    guide: bool = False,
 ):
     if visual_state == ConnectorVisualState.ACTIVE and active_sprite.is_available:
         if Options.connector_animation:
-            normal_alpha, active_alpha = connector_opacities(base_a, connector_animation_mix(animation_start_time))
+            mix = connector_animation_mix(animation_start_time)
+            if guide:
+                draw_animated_guide(layout, normal_sprite, active_sprite, z_normal, z_active, base_a, mix)
+                return
+            normal_alpha, active_alpha = connector_opacities(base_a, mix)
             normal_sprite.draw(layout, z=z_normal.tuple, a=normal_alpha)
             active_sprite.draw(layout, z=z_active.tuple, a=active_alpha)
         else:

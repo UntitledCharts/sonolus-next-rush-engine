@@ -518,13 +518,6 @@ class Options:
         default=False,
     )
 
-    lightweight_stage: bool = toggle_option(
-        name="Lightweight Stage",
-        category=graphics,
-        scope="Rush",
-        default=False,
-    )
-
     replay_fallback_option_names = (
         StandardText.SPEED,
         StandardText.NOTE_SPEED,
