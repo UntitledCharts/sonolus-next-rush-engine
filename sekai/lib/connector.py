@@ -3044,6 +3044,79 @@ def draw_lane_fade(
         travel, alpha, target = next_travel, next_alpha, next_target
 
 
+def is_stage_guide(connector: Any, head: Any, tail: Any) -> bool:
+    """An entire straight guide follows one stage, with no judgment or attachment."""
+    return (
+        connector.shared_stage_transform
+        and head.stage_ref.index > 0
+        and head.elevation == 0
+        and connector.active_head_ref.index <= 0
+        and connector.active_tail_ref.index <= 0
+        and (head.active_head_ref.index <= 0 or head.active_head_ref.index == connector.head_ref.index)
+        and connector.head_ref.index == connector.segment_head_ref.index
+        and connector.tail_ref.index == connector.segment_tail_ref.index
+        and head.segment_through_judge_line
+        and head.segment_presentation == SegmentPresentation.DEFAULT
+        and head.target_time < tail.target_time
+        and not connector.ease_over_elevation
+        and connector.ease_type == EaseType.LINEAR
+        and is_guide_connector(connector.render_info.base_kind)
+        and head.rel_lane == tail.rel_lane
+        and head.size == tail.size
+        and head.size > 0
+        and head.segment_alpha == tail.segment_alpha
+    )
+
+
+def draw_stage_guide(style: ConnectorRenderInfo, head: Any, start: float, end: float):
+    # Constant lane, width and opacity need no subdivision or easing. Clip before
+    # projection just like draw_connector_default, including reversed travel.
+    stage = head.stage_ref.get()
+    opacity = clamp(head.segment_alpha * stage.props.note_alpha * style.alpha, 0, 1)
+    if opacity <= 0:
+        return
+    start = clamp(start, DynamicLayout.progress_start, DynamicLayout.progress_cutoff)
+    end = clamp(end, DynamicLayout.progress_start, DynamicLayout.progress_cutoff)
+    if start == end:
+        return
+    cache = +ApproachCache
+    cache.prepare()
+    transform = head.visual_stage_transform()
+    start, end, a, b = clip_connector_progress_to_screen(
+        start, end, cache.at(start), cache.at(end), transform, True, cache
+    )
+    if start == end:
+        return
+    lane = stage.props.pivot_lane + head.rel_lane
+    quad = layout_slide_connector_segment(lane, head.size, a, lane, head.size, b)
+    z = +style.z_normal
+    z.z3 -= time()
+    if not stage_transform_is_identity(transform):
+        projection = stage.visual_screen_transform
+        quad @= projection.transform_quad(quad)
+        z.z2 += projection.elevation
+    if not quad_touches_screen(quad, 0.0):
+        return
+    if time() > head.target_time + 0.125 and Options.connector_animation and style.active_sprite.is_available:
+        za = +z
+        za.z4 = style.active_z4
+        normal, active = connector_opacities(opacity, connector_animation_mix(head.target_time))
+        # Near a crossfade endpoint, use the dominant color with the combined
+        # source-over opacity. The default guide swatches differ by <= 44/255,
+        # so dropping a weight <= 1/64 changes a channel by < one 8-bit step.
+        if min(normal, active) <= 1 / 64:
+            combined = normal + active * (1 - normal)
+            if normal >= active:
+                style.normal_sprite.draw(quad, z=z.tuple, a=combined)
+            else:
+                style.active_sprite.draw(quad, z=za.tuple, a=combined)
+        else:
+            style.normal_sprite.draw(quad, z=z.tuple, a=normal)
+            style.active_sprite.draw(quad, z=za.tuple, a=active)
+    else:
+        style.normal_sprite.draw(quad, z=z.tuple, a=opacity)
+
+
 def draw_static_guide(
     curve: StaticSlideCurve, style: ConnectorRenderInfo, head: Any, tail: Any, start: float, end: float
 ) -> bool:

@@ -39,6 +39,7 @@ from sekai.lib.connector import (
     destroy_looped_sfx,
     draw_connector,
     draw_connector_slot_glow_effect,
+    draw_stage_guide,
     draw_static_guide,
     draw_static_slide_span,
     get_connector_alpha_frac,
@@ -52,6 +53,7 @@ from sekai.lib.connector import (
     is_fake_active_connector,
     is_guide_connector,
     is_sfx_connector,
+    is_stage_guide,
     should_show_connector_hitbox,
     spawn_connector_slot_particles,
     spawn_linear_connector_trail_particle,
@@ -78,8 +80,8 @@ from sekai.lib.streams import Streams
 from sekai.lib.timescale import (
     MIN_START_TIME,
     TrajectoryCache,
-    frozen_connector_progress,
     group_hide_notes,
+    shared_connector_progress,
 )
 from sekai.lib.timescale_consumer import (
     connector_visibility_end,
@@ -109,6 +111,7 @@ class Connector(PlayArchetype):
     kind: ConnectorKind = entity_data()
     ease_type: EaseType = entity_data()
     shared_stage_transform: bool = entity_data()
+    stage_guide: bool = entity_data()
     static_slide: bool = entity_data()
     simple_guide: bool = entity_data()
     curve: StaticSlideCurve = entity_data()
@@ -174,6 +177,7 @@ class Connector(PlayArchetype):
             self.kind, self.segment_head.segment_layer, self.segment_head.target_time, self.segment_head.lane
         )
         self.ease_type = head.connector_ease
+        self.stage_guide = is_stage_guide(self, head, tail)
         self.static_slide = (
             self.active_head_ref.index > 0
             and self.shared_stage_transform
@@ -451,7 +455,7 @@ class Connector(PlayArchetype):
                     return
             else:
                 head_note_alpha = tail_note_alpha = 0.0
-            frozen = False
+            paired = False
             head_visual_progress = 0.0
             tail_visual_progress = 0.0
             if (
@@ -459,10 +463,15 @@ class Connector(PlayArchetype):
                 and segment_head.segment_through_judge_line
                 and head.timescale_group.index == tail.timescale_group.index
             ):
-                frozen, head_visual_progress, tail_visual_progress = frozen_connector_progress(
-                    head.timescale_group, head.target_position, tail.target_position, current_time
+                paired, head_visual_progress, tail_visual_progress = shared_connector_progress(
+                    head.timescale_group,
+                    head.target_position,
+                    tail.target_position,
+                    head.target_time,
+                    tail.target_time,
+                    current_time,
                 )
-            if frozen:
+            if paired:
                 head_visual_progress -= head.visual_y_offset
                 tail_visual_progress -= tail.visual_y_offset
             else:
@@ -474,7 +483,7 @@ class Connector(PlayArchetype):
             if head_passed:
                 head_frac = safe_unlerp_clamped(head.target_time, tail.target_time, current_time)
                 head_visual_progress = 1.0 - lerp(head.visual_y_offset, tail.visual_y_offset, head_frac)
-            elif not frozen:
+            elif not paired:
                 head_visual_progress = note_visual_progress(
                     head, self.head_trajectory_first, self.head_trajectory_second, current_time
                 )
@@ -494,6 +503,9 @@ class Connector(PlayArchetype):
                 if tail_note_alpha <= 0:
                     return
                 head_note_alpha = tail_note_alpha
+            if self.stage_guide and not head.stage_ref.get().props.mask_notes:
+                draw_stage_guide(self.render_info, head, head_visual_progress, tail_visual_progress)
+                return
             head_transform = +StageTransform
             tail_transform = +StageTransform
             tail_transform @= tail.visual_stage_transform()

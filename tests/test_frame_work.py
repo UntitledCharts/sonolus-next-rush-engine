@@ -11,12 +11,13 @@ from sonolus.script.debug import simulation_context
 from sonolus.script.interval import lerp
 
 from sekai.lib import connector as render
-from sekai.lib import layout, sim_line, timescale_consumer
+from sekai.lib import layout, sim_line, timescale, timescale_consumer
 from sekai.lib.connector import ConnectorVisualState, SegmentPresentation
 from sekai.lib.ease import EaseType
 from sekai.lib.layer import ZIndexes
 from sekai.lib.layout import IDENTITY_STAGE_SCREEN_TRANSFORM, DynamicLayout
-from sekai.lib.timescale import TrajectoryCache
+from sekai.lib.timescale import TargetPosition, TrajectoryCache
+from sekai.lib.timescale_math import TimePosition
 from sekai.play import connector, input_manager
 from sekai.play import sim_line as play_line
 from sekai.watch import sim_line as watch_line
@@ -27,6 +28,147 @@ class FrameWorkTests(unittest.TestCase):
         self.enterContext(simulation_context())
         DynamicLayout.progress_start = 0
         DynamicLayout.progress_cutoff = 1.1
+
+    def test_stage_guide_blends_only_visible_layers_and_preserves_depth(self):
+        style: Any = SimpleNamespace(
+            normal_sprite=Mock(),
+            active_sprite=Mock(is_available=True),
+            alpha=0.6,
+            z_normal=ZIndexes(1, 2, 3, 4),
+            active_z4=5,
+        )
+        transform = layout.identity_stage_transform()
+        transform.tx = 0.2
+        stage = SimpleNamespace(
+            props=SimpleNamespace(pivot_lane=1, note_alpha=0.8),
+            visual_screen_transform=layout.StageScreenTransform(1, 0, 0.2, 0, 1, 0.1, 0.3),
+        )
+        head = SimpleNamespace(
+            stage_ref=Mock(get=Mock(return_value=stage)),
+            target_time=3,
+            visual_stage_transform=lambda: transform,
+            rel_lane=-1,
+            size=0.5,
+            segment_alpha=0.5,
+        )
+        DynamicLayout.w_scale = 0.1
+        DynamicLayout.width_offset = 1
+        DynamicLayout.h_scale = -1
+        viewport = SimpleNamespace(b=-1, t=1, l=-1, r=1)
+        with (
+            patch.object(render, "time", return_value=4),
+            patch.object(render, "screen", return_value=viewport),
+            patch.object(layout, "screen", return_value=viewport),
+            patch.object(layout.ApproachCache, "at", lambda self, p: p),
+            patch.object(layout, "current_stage_tilt", return_value=0),
+            patch.object(render, "Options", SimpleNamespace(connector_animation=True)),
+            patch.object(render, "connector_animation_mix") as phase,
+        ):
+            normal = style.normal_sprite.draw
+            active = style.active_sprite.draw
+            for mix in (0, 0.01, 0.5, 0.99, 1):
+                normal.reset_mock()
+                active.reset_mock()
+                phase.return_value = mix
+                render.draw_stage_guide(style, head, 0.2, 0.7)
+                n, a = render.connector_opacities(0.24, mix)
+                assert normal.call_count == int(mix <= 0.5)
+                assert active.call_count == int(mix >= 0.5)
+                for draw, alpha, z4 in ((normal, n, 4), (active, a, 5)):
+                    if draw.called:
+                        call = draw.call_args
+                        assert call.kwargs["z"] == (1, 2.3, -1, z4)
+                        assert call.kwargs["a"] == (alpha if mix == 0.5 else n + a * (1 - n))
+                        assert abs(call.args[0].bl.x - 0.15) < 1e-10
+                        assert abs(call.args[0].bl.y + 0.6) < 1e-10
+            normal.reset_mock()
+            active.reset_mock()
+            stage.visual_screen_transform.a02 = 3
+            render.draw_stage_guide(style, head, 0.7, 0.2)
+            stage.visual_screen_transform.a02 = 0
+            render.draw_stage_guide(style, head, 1.2, 1.5)
+            normal.assert_not_called()
+            active.assert_not_called()
+
+    def test_stage_guide_requires_a_single_uniform_unattached_segment(self):
+        no_ref = SimpleNamespace(index=0)
+        ref = SimpleNamespace(index=1)
+        other = SimpleNamespace(index=2)
+        bar = SimpleNamespace(
+            shared_stage_transform=True,
+            active_head_ref=no_ref,
+            active_tail_ref=no_ref,
+            head_ref=ref,
+            segment_head_ref=ref,
+            tail_ref=other,
+            segment_tail_ref=other,
+            ease_over_elevation=False,
+            ease_type=EaseType.LINEAR,
+            render_info=SimpleNamespace(base_kind=render.ConnectorKind.GUIDE_RED),
+        )
+        head = SimpleNamespace(
+            stage_ref=ref,
+            elevation=0,
+            active_head_ref=no_ref,
+            segment_through_judge_line=True,
+            segment_presentation=SegmentPresentation.DEFAULT,
+            target_time=1,
+            rel_lane=0,
+            size=1,
+            segment_alpha=0.5,
+        )
+        tail = SimpleNamespace(target_time=2, rel_lane=0, size=1, segment_alpha=0.5)
+        assert render.is_stage_guide(bar, head, tail)
+        head.active_head_ref = ref
+        assert render.is_stage_guide(bar, head, tail)
+        with patch.object(head, "active_head_ref", other):
+            assert not render.is_stage_guide(bar, head, tail)
+        for obj, field, value in (
+            (bar, "shared_stage_transform", False),
+            (bar, "ease_type", EaseType.IN_QUAD),
+            (bar, "active_head_ref", ref),
+            (bar, "segment_tail_ref", ref),
+            (head, "segment_through_judge_line", False),
+            (head, "elevation", 1),
+            (tail, "size", 2),
+            (tail, "rel_lane", -1),
+            (tail, "segment_alpha", 1),
+        ):
+            with patch.object(obj, field, value):
+                assert not render.is_stage_guide(bar, head, tail)
+
+    def test_shared_progress_respects_reverse_freeze_and_event_boundaries(self):
+        group: Any = SimpleNamespace(index=1)
+        prepared = SimpleNamespace(
+            time_valid=True,
+            last_updated=10,
+            current_event=7,
+            current_constant=True,
+            current_speed=-2,
+            effective_preempt=0.5,
+            has_scroll=False,
+            coordinate=TimePosition.of(20),
+        )
+        head = TargetPosition(7, TimePosition.of(20))
+        tail = TargetPosition(7, TimePosition.of(20.125))
+        with (
+            patch.object(timescale, "_require_group", return_value=prepared),
+            patch.object(timescale, "Options", SimpleNamespace(disable_timescale=False)),
+        ):
+
+            def progress():
+                return timescale.shared_connector_progress(group, head, tail, 9.75, 10.125, 10)
+
+            assert progress() == (True, 0, 1.5)
+            prepared.current_constant = False
+            assert not progress()[0]
+            prepared.current_constant = True
+            tail.event_ref = 8
+            assert not progress()[0]
+            prepared.current_speed = 0
+            assert progress() == (True, 1, 0.75)
+            prepared.has_scroll = True
+            assert not progress()[0]
 
     def test_projected_guide_error_stays_within_quality_budget(self):
         # The distance to a chord, measured perpendicular to the edge in screen space.

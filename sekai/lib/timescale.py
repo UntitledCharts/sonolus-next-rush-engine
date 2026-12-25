@@ -880,22 +880,31 @@ def evaluate_trajectory(
     return entity.future_gain * cache.boundary_distance + entity.future_offset
 
 
-def frozen_connector_progress(
-    group: EntityRef, head: TargetPosition, tail: TargetPosition, now: float
+def shared_connector_progress(
+    group: EntityRef, head: TargetPosition, tail: TargetPosition, head_time: float, tail_time: float, now: float
 ) -> tuple[bool, float, float]:
-    frozen, head_progress, tail_progress = False, 0.0, 0.0
+    """Evaluate both endpoints together for a constant event or a frozen non-scroll group."""
+    paired, head_progress, tail_progress = False, 0.0, 0.0
     if group.index > 0 and not Options.disable_timescale and head.event_ref > 0 and tail.event_ref > 0:
         entity = _require_group(group.index)
         event = entity.current_event
-        if not entity.has_scroll and event > 0 and entity.current_constant and entity.current_speed == 0.0:
+        if event == head.event_ref and event == tail.event_ref and entity.current_constant:
+            assert entity.time_valid
+            assert prepared_time_matches(entity.last_updated, now)
+            speed = entity.current_speed
+            preempt = entity.effective_preempt
+            head_progress = 1.0 - speed * (head_time - now) / preempt
+            tail_progress = 1.0 - speed * (tail_time - now) / preempt
+            paired = True
+        elif not entity.has_scroll and event > 0 and entity.current_constant and entity.current_speed == 0.0:
             assert entity.time_valid
             assert prepared_time_matches(entity.last_updated, now)
             coordinate = entity.coordinate
             preempt = entity.effective_preempt
             head_distance = 0.0 if head.event_ref == event else head.coordinate.difference(coordinate)
             tail_distance = 0.0 if tail.event_ref == event else tail.coordinate.difference(coordinate)
-            frozen, head_progress, tail_progress = True, 1.0 - head_distance / preempt, 1.0 - tail_distance / preempt
-    return frozen, head_progress, tail_progress
+            paired, head_progress, tail_progress = True, 1.0 - head_distance / preempt, 1.0 - tail_distance / preempt
+    return paired, head_progress, tail_progress
 
 
 def register_group_window(group: int | EntityRef, start: float, end: float) -> None:

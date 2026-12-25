@@ -27,12 +27,14 @@ from sekai.lib.connector import (
     destroy_looped_particle,
     draw_connector,
     draw_connector_slot_glow_effect,
+    draw_stage_guide,
     get_connector_alpha_frac,
     get_connector_base_kind,
     get_connector_fractions,
     get_connector_interp_frac,
     get_connector_render_info,
     get_connector_sfx_kind,
+    is_stage_guide,
     should_show_connector_hitbox,
     spawn_connector_slot_particles,
     spawn_linear_connector_trail_particle,
@@ -56,8 +58,8 @@ from sekai.lib.streams import Streams
 from sekai.lib.timescale import (
     MIN_START_TIME,
     TrajectoryCache,
-    frozen_connector_progress,
     group_hide_notes,
+    shared_connector_progress,
 )
 from sekai.lib.timescale_consumer import (
     connector_visibility_end,
@@ -91,6 +93,7 @@ class WatchConnector(WatchArchetype):
     kind: ConnectorKind = entity_data()
     ease_type: EaseType = entity_data()
     shared_stage_transform: bool = entity_data()
+    stage_guide: bool = entity_data()
     head_alpha_frac: float = entity_data()
     tail_alpha_frac: float = entity_data()
     start_time: float = entity_data()
@@ -148,6 +151,7 @@ class WatchConnector(WatchArchetype):
             self.kind, self.segment_head.segment_layer, self.segment_head.target_time, self.segment_head.lane
         )
         self.ease_type = head.connector_ease
+        self.stage_guide = is_stage_guide(self, head, tail)
         self.visual_active_interval.start = min(head.target_time, tail.target_time)
         self.visual_active_interval.end = max(head.target_time, tail.target_time)
         if self.legacy_hidden_pop:
@@ -250,7 +254,7 @@ class WatchConnector(WatchArchetype):
                     return
             else:
                 head_note_alpha = tail_note_alpha = 0.0
-            frozen = False
+            paired = False
             head_visual_progress = 0.0
             tail_visual_progress = 0.0
             if (
@@ -258,10 +262,15 @@ class WatchConnector(WatchArchetype):
                 and segment_head.segment_through_judge_line
                 and head.timescale_group.index == tail.timescale_group.index
             ):
-                frozen, head_visual_progress, tail_visual_progress = frozen_connector_progress(
-                    head.timescale_group, head.target_position, tail.target_position, current_time
+                paired, head_visual_progress, tail_visual_progress = shared_connector_progress(
+                    head.timescale_group,
+                    head.target_position,
+                    tail.target_position,
+                    head.target_time,
+                    tail.target_time,
+                    current_time,
                 )
-            if frozen:
+            if paired:
                 head_visual_progress -= head.visual_y_offset
                 tail_visual_progress -= tail.visual_y_offset
             else:
@@ -273,7 +282,7 @@ class WatchConnector(WatchArchetype):
             if head_passed:
                 head_frac = safe_unlerp_clamped(head.target_time, tail.target_time, current_time)
                 head_visual_progress = 1.0 - lerp(head.visual_y_offset, tail.visual_y_offset, head_frac)
-            elif not frozen:
+            elif not paired:
                 head_visual_progress = note_visual_progress(
                     head, self.head_trajectory_first, self.head_trajectory_second, current_time
                 )
@@ -293,6 +302,9 @@ class WatchConnector(WatchArchetype):
                 if tail_note_alpha <= 0:
                     return
                 head_note_alpha = tail_note_alpha
+            if self.stage_guide and not head.stage_ref.get().props.mask_notes:
+                draw_stage_guide(self.render_info, head, head_visual_progress, tail_visual_progress)
+                return
             head_transform = +StageTransform
             tail_transform = +StageTransform
             tail_transform @= tail.visual_stage_transform()
