@@ -59,7 +59,7 @@ from sekai.lib.note import init_life, init_score
 from sekai.lib.options import Options, SkillMode
 from sekai.lib.particle import ActiveParticles, init_particles
 from sekai.lib.skin import ActiveSkin, init_skin
-from sekai.lib.stage import schedule_lane_sfx
+from sekai.lib.stage import init_compact_stage, schedule_lane_sfx
 from sekai.lib.streams import Streams
 from sekai.lib.ui import init_ui
 from sekai.watch import custom_elements, note
@@ -97,6 +97,7 @@ class WatchInitialization(WatchArchetype):
         init_fixed_ui_layout()
         StaticStageData.ui_layout = layout_static_ui()
         StaticStageData.layout_stage = layout_sekai_stage()
+        init_compact_stage(self.first_camera_ref.index)
         StaticStageData.background_cover = layout_background_cover()
         StaticStageData.dead_effect_quads = layout_dead_effect_quads()
         init_buckets()

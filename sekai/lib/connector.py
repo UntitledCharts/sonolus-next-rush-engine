@@ -914,31 +914,105 @@ def draw_static_slide_span(
             draw(Quad(bl=p2, br=p3, tl=p0, tr=p1))
         return True
 
-    # Keep the same samples as the general renderer. Share each edge with
-    # the next slice and reuse the two layer opacities for the entire span.
     step = 1 / count
-    travel = a
-    width = tilt_width_factor(a)
-    left = (head.lane - head.size) * width * DynamicLayout.w_scale + DynamicLayout.x_translate
-    right = (head.lane + head.size) * width * DynamicLayout.w_scale + DynamicLayout.x_translate
+    # With exponential approach and full tilt, consecutive widths form a
+    # geometric progression. The middle sample of every pair is at the
+    # same height fraction f = 1 / (1 + ratio). No extra projection needed.
+    left = (head.lane - head.size) * wa * DynamicLayout.w_scale + DynamicLayout.x_translate
+    right = (head.lane + head.size) * wa * DynamicLayout.w_scale + DynamicLayout.x_translate
     y = y0
-    for i in range(1, count + 1):
+    ratio = 0.0
+    if DynamicLayout.stage_tilt == 1 and not Options.alternative_approach_curve and a > b > 0:
+        ratio = (b / a) ** step
+    # Keep reversed or non-exponential scroll on the ordinary sampling
+    # loop. A ratio <= 1/3 would put the control height outside the quad.
+    if ratio <= 1 / 3:
+        travel = a
+        for i in range(1, count + 1):
+            sample = i * step
+            frac = ease(ease_type, sample)
+            lane = lerp(head.lane, tail.lane, frac)
+            size = lerp(head.size, tail.size, frac)
+            progress = lerp(start, end, sample)
+            next_travel = b if progress == end else cache.at(progress)
+            next_width = tilt_width_factor(next_travel)
+            next_left = (lane - size) * next_width * DynamicLayout.w_scale + DynamicLayout.x_translate
+            next_right = (lane + size) * next_width * DynamicLayout.w_scale + DynamicLayout.x_translate
+            next_y = next_travel * DynamicLayout.h_scale + DynamicLayout.t
+            if travel >= next_travel:
+                draw(Quad(bl=Vec2(left, y), br=Vec2(right, y), tl=Vec2(next_left, next_y), tr=Vec2(next_right, next_y)))
+            else:
+                draw(Quad(bl=Vec2(next_left, next_y), br=Vec2(next_right, next_y), tl=Vec2(left, y), tr=Vec2(right, y)))
+            left, right, y, travel = next_left, next_right, next_y, next_travel
+        return True
+
+    bias = 1 / (1 + ratio) - 0.5
+    # E(mid) - average(E(start), E(end)) over two original steps.
+    bend = 0.0
+    if ease_type == EaseType.IN_QUAD:
+        bend = -step * step
+    elif ease_type == EaseType.OUT_QUAD:
+        bend = step * step
+    prev_frac = 0.0
+    prev_size = head.size
+    lane_delta = tail.lane - head.lane
+    size_delta = tail.size - head.size
+    quality = max(1.0, style.quality)
+    tolerance = CONNECTOR_CURVE_ERROR * ratio / (2 * quality * quality)
+    for i in range(2, count + 1, 2):
         sample = i * step
         frac = ease(ease_type, sample)
-        lane = lerp(head.lane, tail.lane, frac)
         size = lerp(head.size, tail.size, frac)
-        progress = lerp(start, end, sample)
-        next_travel = b if progress == end else cache.at(progress)
-        next_width = tilt_width_factor(next_travel)
-        next_left = (lane - size) * next_width * DynamicLayout.w_scale + DynamicLayout.x_translate
-        next_right = (lane + size) * next_width * DynamicLayout.w_scale + DynamicLayout.x_translate
-        next_y = next_travel * DynamicLayout.h_scale + DynamicLayout.t
-        if travel >= next_travel:
-            draw(Quad(bl=Vec2(left, y), br=Vec2(right, y), tl=Vec2(next_left, next_y), tr=Vec2(next_right, next_y)))
+        lane = lerp(head.lane, tail.lane, frac)
+        travel = b if i == count else cache.at(lerp(start, end, sample))
+        width = travel * DynamicLayout.w_scale
+        next_left = (lane - size) * width + DynamicLayout.x_translate
+        next_right = (lane + size) * width + DynamicLayout.x_translate
+        next_y = travel * DynamicLayout.h_scale + DynamicLayout.t
+        quad = Quad(bl=Vec2(left, y), br=Vec2(right, y), tl=Vec2(next_left, next_y), tr=Vec2(next_right, next_y))
+        # Horizontal deviation from the projected chord in units of the
+        # lane change times the middle width. Straight pairs need one quad.
+        offset = bend + bias * (frac - prev_frac)
+        if abs(offset) * curve.lane_change * width <= tolerance:
+            draw(quad)
         else:
-            draw(Quad(bl=Vec2(next_left, next_y), br=Vec2(next_right, next_y), tl=Vec2(left, y), tr=Vec2(right, y)))
-        left, right, y, travel = next_left, next_right, next_y, next_travel
+            draw_slide_pair(
+                quad, ratio, bias, offset, prev_size, size, lane_delta, size_delta, style, z, normal, active
+            )
+        prev_frac, prev_size = frac, size
+        left, right, y = next_left, next_right, next_y
+    if count % 2:
+        end_left = (tail.lane - tail.size) * wb * DynamicLayout.w_scale + DynamicLayout.x_translate
+        end_right = (tail.lane + tail.size) * wb * DynamicLayout.w_scale + DynamicLayout.x_translate
+        draw(Quad(bl=Vec2(left, y), br=Vec2(right, y), tl=Vec2(end_left, y1), tr=Vec2(end_right, y1)))
     return True
+
+
+def draw_slide_pair(
+    quad: Quad,
+    ratio: float,
+    bias: float,
+    offset: float,
+    start_size: float,
+    end_size: float,
+    lane_delta: float,
+    size_delta: float,
+    style: ConnectorRenderInfo,
+    z: ZIndexes,
+    normal: float,
+    active: float,
+):
+    # For endpoints A, B and midpoint M, the quadratic control point is
+    # 2*M - (A+B)/2. DrawCurvedLR expects bilinear coordinates in [-1,1]
+    # units of the quad. Divide by the interpolated half-width at that height.
+    half_width = lerp(start_size / ratio, end_size * ratio, 0.5 + 2 * bias)
+    scale = 2 * offset / half_width
+    cp1 = Vec2(-1 + (lane_delta - size_delta) * scale, 4 * bias)
+    cp2 = Vec2(1 + (lane_delta + size_delta) * scale, 4 * bias)
+    if normal > 0:
+        style.normal_sprite.draw_curved_lr(quad, cp1, cp2, 2, z=z.tuple, a=normal)
+    if active > 0:
+        style.active_sprite.draw_curved_lr(quad, cp1, cp2, 2, z=(z.z1, z.z2, z.z3, style.active_z4), a=active)
 
 
 def elevated_guide_count(kind: EaseType, dx: float, dy: float, quality: float) -> int:
@@ -2999,6 +3073,7 @@ def draw_lane_fade(
     z_normal: ZIndexes,
     z_active: ZIndexes,
     target_lane: float | None = None,
+    pair_slices: bool = False,
 ):
     step = 1 / count
     travel = start_travel
@@ -3010,7 +3085,9 @@ def draw_lane_fade(
     target = lerp(head_time, tail_time, start_frac)
     animate = visual_state == ConnectorVisualState.ACTIVE and active_sprite.is_available and Options.connector_animation
     mix = connector_animation_mix(animation_start_time) if animate else 0.0
-    for i in range(1, count + 1):
+    i = 0
+    while i < count:
+        i = min(i + 2, count) if pair_slices else i + 1
         sample = i * step
         frac = lerp(start_frac, end_frac, sample)
         progress = lerp(start_progress, end_progress, sample)
@@ -3117,6 +3194,14 @@ def draw_stage_guide(style: ConnectorRenderInfo, head: Any, start: float, end: f
         style.normal_sprite.draw(quad, z=z.tuple, a=opacity)
 
 
+def can_pair_guide_slices(count: int, detail: float, alpha_range: float, quality: float) -> bool:
+    # Merge only complete pairs on the original grid. The last odd slice
+    # retains its own midpoint. Keep the geometric quality budget and limit
+    # the opacity change from either original midpoint to 2/255 at 100%.
+    quality = max(1.0, quality)
+    return count >= 2 and count >= 2 * detail * quality and alpha_range * quality <= (4 / 255) * count
+
+
 def draw_static_guide(
     curve: StaticSlideCurve, style: ConnectorRenderInfo, head: Any, tail: Any, start: float, end: float
 ) -> bool:
@@ -3185,6 +3270,7 @@ def draw_static_guide(
         z,
         za,
         target_lane=tail.lane,
+        pair_slices=can_pair_guide_slices(count, detail, alpha_range, style.quality),
     )
     return True
 

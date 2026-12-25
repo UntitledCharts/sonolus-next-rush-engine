@@ -8,7 +8,7 @@ from sonolus.script import runtime
 from sonolus.script.archetype import EntityRef, get_archetype_by_name
 from sonolus.script.array import Array, Dim
 from sonolus.script.containers import VarArray
-from sonolus.script.globals import level_memory
+from sonolus.script.globals import level_data, level_memory
 from sonolus.script.interval import Interval, clamp, interp, lerp, unlerp_clamped
 from sonolus.script.quad import Quad, QuadLike, Rect
 from sonolus.script.record import Record
@@ -1290,6 +1290,100 @@ def normalize_transition[T](value: Transition[T] | T) -> Transition[T]:
     return Transition(start=value, end=value, progress=0)
 
 
+@level_data
+class CompactStage:
+    # Fixed-camera geometry only. The two full-screen sprites remain the
+    # fallback for skins that don't provide the individual stage parts.
+    ready: bool
+    background: Quad
+    borders: Array[Quad, Dim[2]]
+    dividers: Array[Quad, Dim[5]]
+    judgment: Quad
+    ticks: Array[Quad, Dim[11]]
+    sides: Array[Quad, Dim[2]]
+    gradients: Array[Quad, Dim[4]]
+
+
+def init_compact_stage(camera_index: int):
+    CompactStage.ready = False
+    if not Options.lightweight_stage or camera_index > 0 or not Options.show_lane:
+        return
+    line = ActiveSkin.judgment_purple
+    if not (
+        ActiveSkin.sekai_stage_lane.is_available
+        and ActiveSkin.sekai_stage_cover.is_available
+        and ActiveSkin.lane_background.is_available
+        and ActiveSkin.lane_divider.is_available
+        and ActiveSkin.stage_border.is_available
+        and line.judgment_background.is_available
+        and line.judgment_center.is_available
+        and line.judgment_edge.is_available
+        and line.judgment_edge_left.is_available
+        and line.judgment_gradient.is_available
+    ):
+        return
+
+    # These are the fixed six-lane dimensions of draw_dynamic_stage.
+    # Only the lane trapezoid, thin strips and judgment line consume fill.
+    CompactStage.background = layout_stage_lane_by_edges(-6, 6)
+    for i in range(2):
+        side = -1 if i == 0 else 1
+        # Both textures face inward, including the mirrored right border.
+        bottom = layout_stage_lane_by_edges(side * 6.08, side * 6)
+        top = layout_stage_lane_by_edges(side * 6.64, side * 6)
+        CompactStage.borders[i] = Quad(bl=bottom.bl, br=bottom.br, tl=top.tl, tr=top.tr)
+    for i in range(5):
+        lane = 2 * i - 4
+        bottom = layout_stage_lane_by_edges(lane - 0.0125, lane + 0.0125)
+        top = layout_stage_lane_by_edges(lane - 0.1, lane + 0.1)
+        CompactStage.dividers[i] = Quad(bl=bottom.bl, br=bottom.br, tl=top.tl, tr=top.tr)
+    nh = DynamicLayout.note_h
+    inner = nh - nh / 5
+    CompactStage.judgment = perspective_rect(-6, 6, 1 - nh, 1 + nh)
+    CompactStage.sides[0] = perspective_rect(-6, -5.9, 1 - inner, 1 + inner)
+    CompactStage.sides[1] = perspective_rect(6, 5.9, 1 - inner, 1 + inner)
+    offset = Vec2(0.014 * DynamicLayout.w_scale, 0)
+    for i in range(11):
+        b = transformed_vec_at(i - 5, 1 + inner + 0.001)
+        t = transformed_vec_at(i - 5, 1 - inner - 0.001)
+        CompactStage.ticks[i] = Quad(bl=b - offset, br=b + offset, tl=t - offset, tr=t + offset)
+    for i in range(2):
+        edge = -6 if i == 0 else 6
+        CompactStage.gradients[i] = perspective_rect(edge, 0, 1 + nh, 1 + inner)
+        CompactStage.gradients[i + 2] = perspective_rect(edge, 0, 1 - nh, 1 - inner)
+    CompactStage.ready = True
+
+
+def draw_compact_stage(alpha: float):
+    if alpha <= 0:
+        return
+    if Options.lane_alpha > 0:
+        ActiveSkin.lane_background.draw(
+            CompactStage.background, z=get_z(LAYER_COVER).tuple, a=alpha * Options.lane_alpha
+        )
+    z = get_z(LAYER_STAGE_LANE)
+    for q in CompactStage.borders:
+        ActiveSkin.stage_border.draw(q, z=z.tuple, a=alpha)
+    for q in CompactStage.dividers:
+        ActiveSkin.lane_divider.draw(q, z=z.tuple, a=alpha)
+    line = ActiveSkin.judgment_purple
+    z.z4 = 1
+    line.judgment_background.draw(CompactStage.judgment, z=z.tuple, a=alpha)
+    z.z4 = 2
+    for i in range(11):
+        q = CompactStage.ticks[i]
+        weight = abs(i - 5) / 6
+        center, edge = crossfade_alphas(alpha, weight)
+        line.judgment_center.draw(q, z=z.tuple, a=center)
+        if edge > 0:
+            line.judgment_edge.draw(q, z=(z.z1, z.z2, z.z3, 3), a=edge)
+    line.judgment_edge_left.draw(CompactStage.sides[0], z=z.tuple, a=alpha)
+    line.judgment_edge_left.draw(CompactStage.sides[1], z=z.tuple, a=alpha)
+    z.z4 = 4
+    for q in CompactStage.gradients:
+        line.judgment_gradient.draw(q, z=z.tuple, a=alpha)
+
+
 def draw_basic_stage(alpha=1.0, layout=Quad.zero()):  # noqa: B008
     if not Options.show_lane:
         return
@@ -1298,7 +1392,10 @@ def draw_basic_stage(alpha=1.0, layout=Quad.zero()):  # noqa: B008
         and ActiveSkin.sekai_stage_cover.is_available
         and not LevelConfig.dynamic_stages
     ):
-        draw_sekai_divided_stage(LAYER_STAGE_LANE, LAYER_COVER, alpha, layout)
+        if (is_play() or is_watch()) and CompactStage.ready:
+            draw_compact_stage(alpha)
+        else:
+            draw_sekai_divided_stage(LAYER_STAGE_LANE, LAYER_COVER, alpha, layout)
     else:
         draw_dynamic_stage(
             lane=0,

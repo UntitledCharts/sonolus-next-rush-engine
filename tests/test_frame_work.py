@@ -11,7 +11,7 @@ from sonolus.script.debug import simulation_context
 from sonolus.script.interval import lerp
 
 from sekai.lib import connector as render
-from sekai.lib import layout, sim_line, timescale, timescale_consumer
+from sekai.lib import layout, sim_line, stage, timescale, timescale_consumer
 from sekai.lib.connector import ConnectorVisualState, SegmentPresentation
 from sekai.lib.ease import EaseType
 from sekai.lib.layer import ZIndexes
@@ -28,6 +28,170 @@ class FrameWorkTests(unittest.TestCase):
         self.enterContext(simulation_context())
         DynamicLayout.progress_start = 0
         DynamicLayout.progress_cutoff = 1.1
+
+    def test_lightweight_stage_is_opt_in_and_requires_a_complete_fixed_skin(self):
+        options = SimpleNamespace(lightweight_stage=False, show_lane=True, lane_alpha=0.5)
+        skin = Mock()
+        with (
+            patch.object(stage, "Options", options),
+            patch.object(stage, "ActiveSkin", skin),
+            patch.object(stage, "is_play", return_value=True),
+            patch.object(stage, "draw_sekai_divided_stage") as original,
+            patch.object(stage, "draw_dynamic_stage") as dynamic,
+            patch.object(stage, "get_z", side_effect=lambda layer: ZIndexes(layer, 0, 0, 0)),
+        ):
+            stage.init_compact_stage(0)
+            stage.draw_basic_stage()
+            original.assert_called_once()
+            options.lightweight_stage = True
+            stage.init_compact_stage(1)
+            assert not stage.CompactStage.ready
+            skin.lane_divider.is_available = False
+            stage.init_compact_stage(0)
+            assert not stage.CompactStage.ready
+            skin.lane_divider.is_available = True
+            DynamicLayout.stage_lane_t = 0.05
+            DynamicLayout.stage_lane_b = 1.4
+            DynamicLayout.w_scale = 0.15
+            DynamicLayout.h_scale = -1
+            DynamicLayout.rotate_cos = 1
+            DynamicLayout.note_h = 0.03
+            stage.init_compact_stage(0)
+            assert stage.CompactStage.ready
+            stage.draw_basic_stage(0.6)
+            original.assert_called_once()
+            assert skin.lane_background.draw.call_args.kwargs["a"] == 0.3
+            assert skin.stage_border.draw.call_count == 2
+            assert skin.lane_divider.draw.call_count == 5
+            assert skin.judgment_purple.judgment_center.draw.call_count == 11
+            left, right = stage.CompactStage.borders[0], stage.CompactStage.borders[1]
+            assert left.bl.x == -right.bl.x
+            assert left.br.x == -right.br.x
+            assert left.bl.x < left.br.x
+            options.lane_alpha = 0
+            stage.draw_basic_stage()
+            skin.lane_background.draw.assert_called_once()
+            stage.LevelConfig.dynamic_stages = True
+            stage.draw_basic_stage()
+            dynamic.assert_called_once()
+            options.show_lane = False
+            stage.draw_basic_stage()
+            dynamic.assert_called_once()
+
+    def test_slide_pair_reproduces_sampled_edges_and_animation_depth(self):
+        style: Any = SimpleNamespace(
+            normal_sprite=Mock(),
+            active_sprite=Mock(is_available=True),
+            alpha=0.75,
+            z_normal=ZIndexes(1, 2, 3, 4),
+            active_z4=7,
+            quality=1,
+        )
+        head = SimpleNamespace(lane=-3, size=1)
+        tail = SimpleNamespace(lane=2, size=1.5)
+        DynamicLayout.stage_tilt = 1
+        DynamicLayout.w_scale = 0.15
+        DynamicLayout.h_scale = -1
+        options = SimpleNamespace(connector_animation=True, alternative_approach_curve=False)
+        with (
+            patch.object(render, "Options", options),
+            patch.object(render, "time", return_value=1),
+            patch.object(render, "screen", return_value=SimpleNamespace(b=-2, t=2)),
+            patch.object(layout.ApproachCache, "at", lambda self, p: 2 ** (p - 1)),
+            patch.object(render.StaticSlideCurve, "detail", return_value=5),
+        ):
+            curve = +render.StaticSlideCurve
+            for kind in (EaseType.LINEAR, EaseType.IN_QUAD, EaseType.OUT_QUAD):
+                curve.prepare(kind, head, tail)
+                options.alternative_approach_curve = True
+                style.normal_sprite.reset_mock()
+                style.active_sprite.reset_mock()
+                assert render.draw_static_slide_span(
+                    curve, kind, style, ConnectorVisualState.ACTIVE, head, tail, 1, 0, 0.25
+                )
+                original = list(style.normal_sprite.draw.call_args_list)
+                assert len(original) == 5
+                options.alternative_approach_curve = False
+                style.normal_sprite.reset_mock()
+                style.active_sprite.reset_mock()
+                assert render.draw_static_slide_span(
+                    curve, kind, style, ConnectorVisualState.ACTIVE, head, tail, 1, 0, 0.25
+                )
+                style.normal_sprite.draw.assert_called_once()
+                last_quad = style.normal_sprite.draw.call_args.args[0]
+                assert last_quad.tl == original[-1].args[0].tl
+                assert last_quad.tr == original[-1].args[0].tr
+                n, a = render.connector_opacities(0.75, 0.25)
+                for sprite, z4, opacity in ((style.normal_sprite, 4, n), (style.active_sprite, 7, a)):
+                    calls = sprite.draw_curved_lr.call_args_list
+                    assert len(calls) == 2
+                    for i, call in enumerate(calls):
+                        assert call.kwargs == {"z": (1, 2, 2, z4), "a": opacity}
+                        q, cp1, cp2, segments = call.args
+                        assert segments == 2
+                        first = original[2 * i].args[0]
+                        last = original[2 * i + 1].args[0]
+                        for actual, target in ((q.bl, first.bl), (q.br, first.br), (q.tl, last.tl), (q.tr, last.tr)):
+                            assert abs(actual.x - target.x) < 1e-10
+                            assert abs(actual.y - target.y) < 1e-10
+                        for cp, start, end, expected in ((cp1, q.bl, q.tl, first.tl), (cp2, q.br, q.tr, first.tr)):
+                            u, v = (cp.x + 1) / 2, (cp.y + 1) / 2
+                            control = lerp(lerp(q.bl, q.br, u), lerp(q.tl, q.tr, u), v)
+                            midpoint = (start + control * 2 + end) / 4
+                            assert abs(midpoint.x - expected.x) < 1e-10
+                            assert abs(midpoint.y - expected.y) < 1e-10
+
+    def test_guide_pair_preserves_grid_and_final_odd_slice(self):
+        assert not render.can_pair_guide_slices(1, 0, 0, 1)
+        assert not render.can_pair_guide_slices(5, 3, 0, 1)
+        assert not render.can_pair_guide_slices(5, 1, 0.1, 1)
+        assert not render.can_pair_guide_slices(5, 1, 0.06, 2)
+        assert render.can_pair_guide_slices(5, 1, 0.06, 1)
+        z = ZIndexes(1, 2, 3, 4)
+        sprite = Mock()
+        DynamicLayout.h_scale = -1
+        DynamicLayout.w_scale = 0.1
+        with patch.object(layout.ApproachCache, "at", lambda self, p: p):
+            for start, end in ((0.2, 0.8), (0.8, 0.2)):
+
+                def draw(paired: bool, start=start, end=end):
+                    sprite.reset_mock()
+                    render.draw_lane_fade(
+                        1,
+                        1,
+                        5,
+                        start,
+                        end,
+                        start,
+                        end,
+                        +layout.ApproachCache,
+                        0,
+                        1,
+                        0.66,
+                        0.60,
+                        1,
+                        0,
+                        1,
+                        0,
+                        ConnectorVisualState.WAITING,
+                        sprite,
+                        Mock(),
+                        z,
+                        z,
+                        target_lane=1.5,
+                        pair_slices=paired,
+                    )
+                    return list(sprite.draw.call_args_list)
+
+                original, paired = draw(False), draw(True)
+                assert len(original) == 5
+                assert len(paired) == 3
+                for i, call in enumerate(original):
+                    merged = paired[i // 2]
+                    assert abs(call.kwargs["a"] - merged.kwargs["a"]) <= 2 / 255
+                    assert merged.args[0].bl.y <= call.args[0].bl.y
+                    assert merged.args[0].tl.y >= call.args[0].tl.y
+                assert original[-1] == paired[-1]
 
     def test_stage_guide_blends_only_visible_layers_and_preserves_depth(self):
         style: Any = SimpleNamespace(
