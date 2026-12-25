@@ -896,11 +896,12 @@ def draw_static_slide_span(
     normal = alpha * (0.5 if state == ConnectorVisualState.INACTIVE else 1)
     active = 0.0
     if animate:
-        normal, active = connector_opacities(alpha, mix)
+        normal, active = slide_opacities(alpha, mix)
 
     def draw(quad: Quad):
-        style.normal_sprite.draw(quad, z=z.tuple, a=normal)
-        if animate:
+        if normal > 0:
+            style.normal_sprite.draw(quad, z=z.tuple, a=normal)
+        if active > 0:
             style.active_sprite.draw(quad, z=(z.z1, z.z2, z.z3, style.active_z4), a=active)
 
     if count <= 1:
@@ -1476,6 +1477,7 @@ class ConnectorRenderCache(Record):
     camera_cos: float
     camera_sin: float
     cull_offscreen: bool
+    slide: bool
     edge_valid: bool
     left: Vec2
     right: Vec2
@@ -1772,6 +1774,7 @@ def draw_connector_default_segment(
         base_a,
         segment_head_target_time,
         guide,
+        render_cache.slide,
     )
 
 
@@ -2765,6 +2768,9 @@ def draw_connector_default(
             end_travel,
         )
 
+    if base_kind is None:
+        base_kind = get_connector_base_kind(kind)
+    slide = is_slide_base(base_kind)
     if (
         geometry_detail * quality <= 1
         and head_alpha == tail_alpha
@@ -2810,6 +2816,7 @@ def draw_connector_default(
                     base_a,
                     animation_start_time=segment_head_target_time,
                     guide=is_guide_connector(kind),
+                    slide=slide,
                 )
             else:
                 draw_connector_quad(
@@ -2822,6 +2829,7 @@ def draw_connector_default(
                     base_a,
                     animation_start_time=segment_head_target_time,
                     guide=is_guide_connector(kind),
+                    slide=slide,
                 )
         return
 
@@ -2857,6 +2865,7 @@ def draw_connector_default(
     last_interp_frac = start_interp_frac
     last_elevation_frac = lerp(elevation_start_frac, elevation_end_frac, start_frac)
     render_cache = ConnectorRenderCache.new()
+    render_cache.slide = slide
     if has_transform:
         assert head_transform is not None
         assert tail_transform is not None
@@ -2945,12 +2954,15 @@ def draw_connector_default(
             piece_counts.clear()
     if len(piece_counts) == 0:
         piece_counts.append(segment_count)
-    # Only merge an evenly sampled fade. Preserve all mask intersections,
-    # nonuniform samples, stage depth changes and zero-width tips.
-    pair_guide = (
-        guide
-        and not has_transform
-        and not mask_enabled
+    # A shared stage can move between frames. Within one frame its affine
+    # projection commutes with the quadratic controls and keeps depth fixed.
+    # Pair only uniform samples. Leave stage seams and clipped edges intact.
+    pair_slices = (
+        segment_count > 1
+        and (
+            (guide and not has_transform and not mask_enabled)
+            or (slide and not heterogeneous_endpoints and alpha_range == 0)
+        )
         and not render_cache.camera_rotated
         and not ease_over_elevation
         and len(piece_counts) == 1
@@ -2968,7 +2980,12 @@ def draw_connector_default(
         and abs(log(end_travel / start_travel)) < segment_count
     )
     mid_lane, mid_size, mid_travel = 0.0, 0.0, 0.0
-    cache_edges = segment_count > 1 and not pair_guide
+    pending_pair = False
+    if pair_slices and has_transform:
+        assert head_transform is not None
+        assert tail_transform is not None
+        render_cache.update_transform(head_transform, tail_transform, start_interp_frac)
+    cache_edges = segment_count > 1 and not pair_slices
     piece_size = 1 / len(piece_counts)
     for piece in range(len(piece_counts)):
         piece_start = piece * piece_size
@@ -2991,9 +3008,36 @@ def draw_connector_default(
             )
             next_lane = lerp(head_lane, tail_lane, next_interp_frac)
             next_size = lerp(head_size, tail_size, next_interp_frac)
-            if pair_guide and piece_segment % 2 and piece_segment < segment_count:
-                mid_lane, mid_size, mid_travel = next_lane, next_size, next_travel
-                continue
+            if pair_slices and piece_segment % 2 and piece_segment < segment_count:
+                # The two edges are monotone for these easings. Look ahead one
+                # sample so a mask crossing never loses its original midpoint.
+                pending_pair = True
+                if mask_enabled:
+                    assert head_mask is not None
+                    far = (piece_segment + 1) * segment_size
+                    interp = constant_interp_frac
+                    if interp < 0:
+                        interp = get_connector_interp_frac_from_eased_endpoints(
+                            ease_type,
+                            head_eased,
+                            tail_eased,
+                            lerp(start_ease_frac, end_ease_frac, far),
+                            lerp(start_frac, end_frac, far),
+                        )
+                    pending_pair = (
+                        connector_mask_status(
+                            last_lane,
+                            last_size,
+                            lerp(head_lane, tail_lane, interp),
+                            lerp(head_size, tail_size, interp),
+                            head_mask.left,
+                            head_mask.right,
+                        )
+                        == ConnectorMaskStatus.INSIDE
+                    )
+                if pending_pair:
+                    mid_lane, mid_size, mid_travel = next_lane, next_size, next_travel
+                    continue
             next_alpha = lerp(head_alpha, tail_alpha, next_frac)
             next_target_time = lerp(head_target_time, tail_target_time, next_frac)
 
@@ -3011,8 +3055,8 @@ def draw_connector_default(
                 segment_mask_enabled = mask_status == ConnectorMaskStatus.NEEDS_CLIPPING
             if not segment_visible:
                 render_cache.edge_valid = False
-            elif pair_guide and piece_segment % 2 == 0:
-                draw_guide_pair(
+            elif pending_pair:
+                draw_connector_pair(
                     layout_slide_connector_segment(
                         last_lane, last_size, last_travel, next_lane, next_size, next_travel
                     ),
@@ -3027,6 +3071,7 @@ def draw_connector_default(
                     active_sprite,
                     z_normal,
                     z_active,
+                    render_cache,
                 )
             elif segment_mask_enabled:
                 assert head_mask is not None
@@ -3092,6 +3137,7 @@ def draw_connector_default(
             else:
                 render_cache.edge_valid = False
 
+            pending_pair = False
             last_travel = next_travel
             last_lane = next_lane
             last_size = next_size
@@ -3101,7 +3147,7 @@ def draw_connector_default(
             last_elevation_frac = next_elevation_frac
 
 
-def draw_guide_pair(
+def draw_connector_pair(
     quad: Quad,
     lane: float,
     size: float,
@@ -3114,6 +3160,7 @@ def draw_guide_pair(
     active_sprite: Sprite,
     z_normal: ZIndexes,
     z_active: ZIndexes,
+    cache: ConnectorRenderCache,
 ):
     # For a curved pair keep the original projected middle edge as the
     # second of three vertices on each side of one two-segment draw.
@@ -3122,27 +3169,52 @@ def draw_guide_pair(
     f = safe_unlerp_clamped(quad.bl.y, quad.tl.y, y, 0.5)
     dl = (lane - size) * width + DynamicLayout.x_translate - lerp(quad.bl.x, quad.tl.x, f)
     dr = (lane + size) * width + DynamicLayout.x_translate - lerp(quad.br.x, quad.tr.x, f)
+    # Compute normalized controls before projecting the quad. Never
+    # approximate the bend on a stage that can magnify it.
+    v = 2 * f - 0.5
+    straight = max(abs(dl), abs(dr)) * max(1.0, quality) ** 2 <= CONNECTOR_CURVE_ERROR / 2
+    control_width = lerp(quad.br.x - quad.bl.x, quad.tr.x - quad.tl.x, v)
+    depth = 0.0
+    if cache.constant_transform:
+        straight = dl == 0 and dr == 0
+        depth = cache.transform.elevation
+        quad @= cache.transform.transform_quad(quad)
+        if cache.cull_offscreen and not quad_touches_screen(quad, 0.0):
+            # A bend may still cross the viewport between two offscreen ends.
+            ml = cache.transform.apply(Vec2((lane - size) * width + DynamicLayout.x_translate, y))
+            mr = cache.transform.apply(Vec2((lane + size) * width + DynamicLayout.x_translate, y))
+            if not quad_touches_screen(Quad(bl=quad.bl, br=quad.br, tl=ml, tr=mr), 0.0) and not quad_touches_screen(
+                Quad(bl=ml, br=mr, tl=quad.tl, tr=quad.tr), 0.0
+            ):
+                return
     normal, active = alpha, 0.0
     if state == ConnectorVisualState.ACTIVE and active_sprite.is_available and Options.connector_animation:
-        normal, active = guide_opacities(alpha, connector_animation_mix(animation_start))
+        mix = connector_animation_mix(animation_start)
+        if cache.slide:
+            normal, active = slide_opacities(alpha, mix)
+        else:
+            normal, active = guide_opacities(alpha, mix)
     elif state == ConnectorVisualState.INACTIVE:
         normal *= 0.5
-    if max(abs(dl), abs(dr)) * max(1.0, quality) ** 2 <= CONNECTOR_CURVE_ERROR / 2:
+    if straight or control_width <= 0:
         if normal > 0:
-            normal_sprite.draw(quad, z=z_normal.tuple, a=normal)
+            normal_sprite.draw(quad, z=(z_normal.z1, z_normal.z2 + depth, z_normal.z3, z_normal.z4), a=normal)
         if active > 0:
-            active_sprite.draw(quad, z=z_active.tuple, a=active)
+            active_sprite.draw(quad, z=(z_active.z1, z_active.z2 + depth, z_active.z3, z_active.z4), a=active)
         return
     # The adjacent travel ratio is bounded to (1/e, e), so the control
     # height 2*f - 1/2 lies inside the quad, even for reversed scroll.
-    v = 2 * f - 0.5
-    scale = 4 / lerp(quad.br.x - quad.bl.x, quad.tr.x - quad.tl.x, v)
+    scale = 4 / control_width
     cp1 = Vec2(-1 + dl * scale, 2 * v - 1)
     cp2 = Vec2(1 + dr * scale, 2 * v - 1)
     if normal > 0:
-        normal_sprite.draw_curved_lr(quad, cp1, cp2, 2, z=z_normal.tuple, a=normal)
+        normal_sprite.draw_curved_lr(
+            quad, cp1, cp2, 2, z=(z_normal.z1, z_normal.z2 + depth, z_normal.z3, z_normal.z4), a=normal
+        )
     if active > 0:
-        active_sprite.draw_curved_lr(quad, cp1, cp2, 2, z=z_active.tuple, a=active)
+        active_sprite.draw_curved_lr(
+            quad, cp1, cp2, 2, z=(z_active.z1, z_active.z2 + depth, z_active.z3, z_active.z4), a=active
+        )
 
 
 def draw_lane_fade(
@@ -3368,10 +3440,21 @@ def connector_opacities(a: float, mix: float) -> tuple[float, float]:
     return normal, active
 
 
+def slide_opacities(alpha: float, mix: float) -> tuple[float, float]:
+    # Both slide textures have the same transverse alpha profile. Preserve
+    # the original opacity at CONNECTOR_TEXTURE_ALPHA when one layer is faint.
+    normal, active = connector_opacities(alpha, mix)
+    if min(normal, active) <= 1 / 64:
+        if normal >= active:
+            normal, active = alpha, 0.0
+        else:
+            normal, active = 0.0, alpha
+    return normal, active
+
+
 def guide_opacities(alpha: float, mix: float) -> tuple[float, float]:
     # The default flat guide swatches differ by at most 44/255 per channel.
     # Fold a faint layer into the dominant one with source-over opacity.
-    # Keep textured hold sprites on the original two-layer path.
     normal, active = connector_opacities(alpha, mix)
     if min(normal, active) <= 1 / 48:
         combined = normal + active * (1 - normal)
@@ -3413,6 +3496,8 @@ def draw_connector_full_screen(
     alpha_option: float | None = None,
     animation_start_time: float = 0.0,
 ):
+    if base_kind is None:
+        base_kind = get_connector_base_kind(kind)
     judge_frac = safe_unlerp_clamped(head_target_time, tail_target_time, time())
     judge_alpha = lerp(head_alpha, tail_alpha, judge_frac)
     if alpha_option is None:
@@ -3429,6 +3514,7 @@ def draw_connector_full_screen(
             base_a,
             animation_start_time,
             is_guide_connector(kind),
+            is_slide_base(base_kind),
         )
 
 
@@ -3514,6 +3600,7 @@ def draw_connector_quad(
     base_a: float,
     animation_start_time: float = 0.0,
     guide: bool = False,
+    slide: bool = False,
 ):
     if visual_state == ConnectorVisualState.ACTIVE and active_sprite.is_available:
         if Options.connector_animation:
@@ -3521,9 +3608,14 @@ def draw_connector_quad(
             if guide:
                 draw_animated_guide(layout, normal_sprite, active_sprite, z_normal, z_active, base_a, mix)
                 return
-            normal_alpha, active_alpha = connector_opacities(base_a, mix)
-            normal_sprite.draw(layout, z=z_normal.tuple, a=normal_alpha)
-            active_sprite.draw(layout, z=z_active.tuple, a=active_alpha)
+            if slide:
+                normal_alpha, active_alpha = slide_opacities(base_a, mix)
+            else:
+                normal_alpha, active_alpha = connector_opacities(base_a, mix)
+            if normal_alpha > 0:
+                normal_sprite.draw(layout, z=z_normal.tuple, a=normal_alpha)
+            if active_alpha > 0:
+                active_sprite.draw(layout, z=z_active.tuple, a=active_alpha)
         else:
             normal_sprite.draw(layout, z=z_normal.tuple, a=base_a)
     else:
@@ -3571,7 +3663,11 @@ def connector_sfx_channel(kind: ConnectorKind) -> ConnectorSfxChannel:
 
 
 def is_sfx_connector(kind: ConnectorKind) -> bool:
-    return get_connector_base_kind(kind) in {
+    return is_slide_base(get_connector_base_kind(kind))
+
+
+def is_slide_base(kind: BaseConnectorKind) -> bool:
+    return kind in {
         ConnectorKind.ACTIVE_NORMAL,
         ConnectorKind.ACTIVE_CRITICAL,
         ConnectorKind.FAKE_ACTIVE_NORMAL,

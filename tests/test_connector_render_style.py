@@ -155,7 +155,7 @@ class RenderCounter(Interpreter):
     def run(self, node):
         if isinstance(node, FunctionNode):
             self.ops += 1
-            if node.func == Op.Draw:
+            if node.func in (Op.Draw, Op.DrawCurvedLR):
                 self.draws.append([self.run(arg) for arg in node.args])
                 return 0
             if node.func == Op.HasSkinSprite:
@@ -371,6 +371,97 @@ class ConnectorRenderStyleTests(unittest.TestCase):
                     assert len(fast.draws) > 1
                     assert fast.draws == generic.draws
                     assert fast.ops < generic.ops
+
+    def test_active_slide_layers_keep_phase_and_inactive_brightness(self):
+        for kind in (ConnectorKind.ACTIVE_NORMAL, ConnectorKind.ACTIVE_CRITICAL):
+
+            def draw(state, now, animation=True, kind=kind):
+                runner, node = prepare_probe(
+                    self.compiled,
+                    1,
+                    default_probe_values(kind=kind, state=state),
+                    options={"slide_alpha": 0.6, "connector_animation": animation},
+                )
+                runner.set(PlayBlock.RuntimeUpdate, 0, now)
+                runner.run(node)
+                return runner.draws
+
+            waiting = draw(ConnectorVisualState.WAITING, 10)
+            assert waiting
+            assert draw(ConnectorVisualState.ACTIVE, 10.001) == draw(ConnectorVisualState.WAITING, 10.001)
+            assert draw(ConnectorVisualState.ACTIVE, 10.25, animation=False) == draw(
+                ConnectorVisualState.WAITING, 10.25
+            )
+            peak = draw(ConnectorVisualState.ACTIVE, 10.249)
+            half = draw(ConnectorVisualState.ACTIVE, 10.125)
+            released = draw(ConnectorVisualState.INACTIVE, 10.125)
+            assert len(released) == len(peak) == len(waiting)
+            assert len(half) == 2 * len(waiting)
+            for i, row in enumerate(waiting):
+                normal, active = half[2 * i : 2 * i + 2]
+                assert normal[0] == row[0] != peak[i][0] == active[0]
+                assert peak[i][1:10] == normal[1:10] == active[1:10] == row[1:10]
+                assert peak[i][11:-2] == active[11:-2]
+                assert peak[i][-1] == active[-1]
+                assert isclose(peak[i][10], row[10])
+                assert isclose(normal[10], row[10] / 2)
+                assert isclose(active[10], normal[10] / (1 - normal[10] * 0.8))
+                assert isclose(released[i][10], row[10] / 2)
+
+    def test_slide_pairing_respects_stage_depth_and_mask_boundaries(self):
+        # Damage uses the same geometry sampler without merging. Compare the
+        # projected edges, including partial slices created by the clipper.
+        base_depth = 0.0
+        for geometry in (0, 1, 2, 3):
+
+            def draw(kind, geometry=geometry):
+                runner, node = prepare_probe(
+                    self.compiled,
+                    1,
+                    default_probe_values(kind=kind, geometry=geometry, head_size=0.35, tail_size=0.35),
+                    options={"slide_quality": 2},
+                )
+                runner.set(PlayBlock.RuntimeUpdate, 0, 9)
+                runner.run(node)
+                return runner.draws
+
+            reference = draw(ConnectorKind.DAMAGE)
+            merged = draw(ConnectorKind.ACTIVE_CRITICAL)
+            assert reference
+            assert merged
+            if geometry == 2:
+                # Different endpoint transforms must remain separate.
+                assert [r[1:9] for r in merged] == [r[1:9] for r in reference]
+                continue
+            assert len(merged) < len(reference), (geometry, len(merged), len(reference))
+            assert merged[0][1:3] == reference[0][1:3]
+            assert merged[-1][3:7] == reference[-1][3:7]
+            # Slide and damage use different base layers. Only the stage
+            # elevation should change the depth of a slide.
+            if geometry == 0:
+                base_depth = merged[0][-3]
+            assert {r[-3] for r in merged} == {base_depth + (1 if geometry == 1 else 0)}
+            if geometry == 1:
+                # A shared stage rotates both sides. Reconstruct the original
+                # middle edge using the two normalized quadratic controls.
+                i = 0
+                for row in merged:
+                    assert row[1:3] == reference[i][1:3]
+                    if len(row) == 19:
+                        assert row[11] == 2
+                        for side, (u, v) in enumerate(((row[12], row[13]), (row[14], row[15]))):
+                            u, v = (u + 1) / 2, (v + 1) / 2
+                            for axis in (1, 2):
+                                bl, tl, tr, br = row[axis : axis + 8 : 2]
+                                control = (bl * (1 - u) + br * u) * (1 - v) + (tl * (1 - u) + tr * u) * v
+                                ends = (bl + tl) if side == 0 else (br + tr)
+                                assert isclose(
+                                    (ends + 2 * control) / 4, reference[i][axis + 2 + side * 2], abs_tol=1e-8
+                                )
+                        i += 1
+                    assert row[3:7] == reference[i][3:7]
+                    i += 1
+                assert i == len(reference)
 
     def test_cached_style_reduces_render_work(self):
         values = default_probe_values(state=ConnectorVisualState.ACTIVE)

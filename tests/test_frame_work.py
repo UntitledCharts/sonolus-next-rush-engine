@@ -104,8 +104,20 @@ class FrameWorkTests(unittest.TestCase):
         ):
             for start, end in ((1, 0.49), (0.49, 1)):
                 quad = layout.layout_slide_connector_segment(-2, 1, start, 3, 1.5, end)
-                render.draw_guide_pair(
-                    quad, -1, 1.25, 0.7, 1, 0.6, 0, ConnectorVisualState.ACTIVE, sprite, active, z, za
+                render.draw_connector_pair(
+                    quad,
+                    -1,
+                    1.25,
+                    0.7,
+                    1,
+                    0.6,
+                    0,
+                    ConnectorVisualState.ACTIVE,
+                    sprite,
+                    active,
+                    z,
+                    za,
+                    render.ConnectorRenderCache.new(),
                 )
                 sprite.draw.assert_not_called()
                 sprite.draw_curved_lr.assert_not_called()
