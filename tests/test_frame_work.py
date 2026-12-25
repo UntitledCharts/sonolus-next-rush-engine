@@ -47,7 +47,7 @@ class FrameWorkTests(unittest.TestCase):
         with (
             patch.object(render, "Options", options),
             patch.object(render, "time", return_value=1),
-            patch.object(render, "screen", return_value=SimpleNamespace(b=-2, t=2)),
+            patch.object(render, "screen", return_value=SimpleNamespace(b=-2, t=2, l=-2, r=2)),
             patch.object(layout.ApproachCache, "at", lambda self, p: 2 ** (p - 1)),
             patch.object(render.StaticSlideCurve, "detail", return_value=5),
         ):
@@ -68,29 +68,50 @@ class FrameWorkTests(unittest.TestCase):
                 assert render.draw_static_slide_span(
                     curve, kind, style, ConnectorVisualState.ACTIVE, head, tail, 1, 0, 0.25
                 )
-                style.normal_sprite.draw.assert_called_once()
-                last_quad = style.normal_sprite.draw.call_args.args[0]
-                assert last_quad.tl == original[-1].args[0].tl
-                assert last_quad.tr == original[-1].args[0].tr
-                n, a = render.connector_opacities(0.75, 0.25)
-                for sprite, z4, opacity in ((style.normal_sprite, 4, n), (style.active_sprite, 7, a)):
-                    calls = sprite.draw_curved_lr.call_args_list
-                    assert len(calls) == 2
-                    for i, call in enumerate(calls):
-                        assert call.kwargs == {"z": (1, 2, 2, z4), "a": opacity}
-                        q, cp1, cp2, segments = call.args
-                        assert segments == 2
-                        first = original[2 * i].args[0]
-                        last = original[2 * i + 1].args[0]
+                normal, active = render.connector_opacities(0.75, 0.25)
+                for sprite, z4, opacity in ((style.normal_sprite, 4, normal), (style.active_sprite, 7, active)):
+                    calls = sprite.mock_calls
+                    assert len(calls) <= 3
+                    j = 0
+                    for name, args, kwargs in calls:
+                        assert kwargs == {"z": (1, 2, 2, z4), "a": opacity}
+                        q = args[0]
+                        segments = 1 if name == "draw" else args[3]
+                        first = original[j].args[0]
+                        last = original[j + segments - 1].args[0]
                         for actual, target in ((q.bl, first.bl), (q.br, first.br), (q.tl, last.tl), (q.tr, last.tr)):
                             assert abs(actual.x - target.x) < 1e-10
                             assert abs(actual.y - target.y) < 1e-10
-                        for cp, start, end, expected in ((cp1, q.bl, q.tl, first.tl), (cp2, q.br, q.tr, first.tr)):
-                            u, v = (cp.x + 1) / 2, (cp.y + 1) / 2
-                            control = lerp(lerp(q.bl, q.br, u), lerp(q.tl, q.tr, u), v)
-                            midpoint = (start + control * 2 + end) / 4
-                            assert abs(midpoint.x - expected.x) < 1e-10
-                            assert abs(midpoint.y - expected.y) < 1e-10
+                        for k in range(1, segments):
+                            edge = original[j + k - 1].args[0]
+                            t = k / segments
+                            for cp, start, end, expected in (
+                                (args[1], q.bl, q.tl, edge.tl),
+                                (args[2], q.br, q.tr, edge.tr),
+                            ):
+                                u, v = (cp.x + 1) / 2, (cp.y + 1) / 2
+                                control = lerp(lerp(q.bl, q.br, u), lerp(q.tl, q.tr, u), v)
+                                point = lerp(lerp(start, control, t), lerp(control, end, t), t)
+                                assert (point - expected).magnitude <= (1e-10 if segments == 2 else 1 / 540)
+                        j += segments
+                    assert j == len(original)
+
+    def test_slide_fit_uses_three_or_four_steps_only_inside_pixel_budget(self):
+        DynamicLayout.h_scale = -1.5
+        DynamicLayout.w_scale = 0.12
+        z = ZIndexes(1, 2, 3, 4)
+        for count in (3, 4):
+            for ratio, should_merge in ((0.98, True), (0.6, False)):
+                sprite = Mock()
+                render.draw_projected_slide(
+                    -1, 0.8, 1, 1.1, 1, ratio**count, count, ratio, -1, 1, sprite, Mock(), z, z, 1, 0
+                )
+                if should_merge:
+                    sprite.draw_curved_lr.assert_called_once()
+                    assert sprite.draw_curved_lr.call_args.args[3] == count
+                else:
+                    assert len(sprite.mock_calls) == 2
+                    assert all(call.args[3] == 2 for call in sprite.draw_curved_lr.call_args_list)
 
     def test_guide_pair_keeps_projected_midpoint_when_width_changes(self):
         DynamicLayout.stage_tilt = 1
@@ -375,7 +396,7 @@ class FrameWorkTests(unittest.TestCase):
             patch.object(render, "tilt_width_factor", return_value=1.0),
             patch.object(render, "screen", return_value=SimpleNamespace(b=-1, t=1, l=-1, r=1)),
         ):
-            assert render.draw_elevated_guide(
+            assert render.draw_elevated_connector(
                 style, ConnectorVisualState.WAITING, EaseType.IN_OUT_SINE, -1, 1, 1, 1, 0.7, 0.5, 1, head, tail, z, z, 0
             )
         calls = style.normal_sprite.draw.call_args_list
@@ -387,6 +408,64 @@ class FrameWorkTests(unittest.TestCase):
         for a, b in pairwise(calls):
             assert a.args[0].tl == b.args[0].bl
             assert a.args[0].tr == b.args[0].br
+
+    def test_staged_slide_preserves_active_and_released_layers(self):
+        style: Any = SimpleNamespace(normal_sprite=Mock(), active_sprite=Mock(is_available=True), alpha=0.6, quality=1)
+        head = layout.identity_stage_transform()
+        tail = layout.identity_stage_transform()
+        tail.projection.a12 = 0.25
+        tail.projection.elevation = 1
+        z, za = ZIndexes(16, 1, 2, 3), ZIndexes(16, 1, 2, 4)
+        DynamicLayout.w_scale = 0.12
+        with (
+            patch.object(render, "approach", return_value=1.0),
+            patch.object(render, "tilt_width_factor", return_value=1.0),
+            patch.object(render, "screen", return_value=SimpleNamespace(b=-1, t=1, l=-1, r=1)),
+            patch.object(render, "Options", SimpleNamespace(connector_animation=True)),
+            patch.object(render, "connector_animation_mix", return_value=0.97),
+        ):
+            for state in (ConnectorVisualState.ACTIVE, ConnectorVisualState.INACTIVE):
+                assert render.draw_elevated_connector(
+                    style, state, EaseType.LINEAR, -1, 1, 1, 1, 0.7, 1, 1, head, tail, z, za, 0, slide=True
+                )
+        style.active_sprite.draw.assert_called_once()
+        style.normal_sprite.draw.assert_called_once()
+        assert style.active_sprite.draw.call_args.kwargs == {"z": za.tuple, "a": 0.6}
+        assert style.normal_sprite.draw.call_args.kwargs == {"z": z.tuple, "a": 0.3}
+
+    def test_slide_culling_preserves_wide_and_entering_strips(self):
+        style: Any = SimpleNamespace(
+            normal_sprite=Mock(),
+            active_sprite=Mock(),
+            alpha=0.6,
+            quality=1,
+            z_normal=ZIndexes(16, 1, 2, 3),
+            active_z4=4,
+        )
+        DynamicLayout.w_scale = 0.12
+        DynamicLayout.h_scale = -1
+        DynamicLayout.stage_tilt = 1
+        curve = +render.StaticSlideCurve
+        with (
+            patch.object(render, "screen", return_value=SimpleNamespace(b=-1, t=1, l=-1, r=1)),
+            patch.object(layout.ApproachCache, "at", lambda self, p: p),
+            patch.object(render, "Options", SimpleNamespace(alternative_approach_curve=True)),
+            patch.object(render, "time", return_value=0),
+        ):
+            for lane, size, tail_lane, visible in (
+                (24, 1, 24, False),
+                (-24, 1, -24, False),
+                (12, 4, 12, True),
+                (24, 1, 0, True),
+            ):
+                head = SimpleNamespace(lane=lane, size=size)
+                tail = SimpleNamespace(lane=tail_lane, size=size)
+                curve.prepare(EaseType.LINEAR, head, tail)
+                style.normal_sprite.reset_mock()
+                assert render.draw_static_slide_span(
+                    curve, EaseType.LINEAR, style, ConnectorVisualState.WAITING, head, tail, 0.9, 0.7, 0
+                )
+                assert style.normal_sprite.draw.called == visible
 
     def test_static_curve_keeps_general_subdivision_estimate(self):
         head = SimpleNamespace(lane=-2.5, size=1.5)
@@ -447,7 +526,7 @@ class FrameWorkTests(unittest.TestCase):
         note = SimpleNamespace(lane=0, size=1)
         with (
             patch.object(render, "time", return_value=1),
-            patch.object(render, "screen", return_value=SimpleNamespace(b=-2, t=2)),
+            patch.object(render, "screen", return_value=SimpleNamespace(b=-2, t=2, l=-2, r=2)),
             patch.object(render, "Options", SimpleNamespace(connector_animation=True)),
             patch.object(render.StaticSlideCurve, "detail", side_effect=[33, 1, 0]),
         ):

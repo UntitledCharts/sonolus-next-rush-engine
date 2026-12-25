@@ -882,6 +882,13 @@ def draw_static_slide_span(
         return False
     wa = tilt_width_factor(a)
     wb = tilt_width_factor(b)
+    # Only test the full horizontal bound if the head center is outside.
+    # The tail or a wider part of the strip may still reach the viewport.
+    x0 = head.lane * wa * DynamicLayout.w_scale + DynamicLayout.x_translate
+    if not screen().l <= x0 <= screen().r and linear_guide_is_horizontally_off_screen(
+        head.lane, head.size, tail.lane, tail.size, a, b, None, False
+    ):
+        return True
     detail = curve.detail(wa, wb)
     count = ceil(detail * style.quality)
     if count > CONNECTOR_CURVE_PIECE_THRESHOLD:
@@ -927,7 +934,7 @@ def draw_static_slide_span(
         ratio = (b / a) ** step
     # Keep reversed or non-exponential scroll on the ordinary sampling
     # loop. A ratio <= 1/3 would put the control height outside the quad.
-    if ratio <= 1 / 3:
+    if ratio <= 1 / 3 or ratio >= 1 - 1e-7:
         travel = a
         for i in range(1, count + 1):
             sample = i * step
@@ -947,73 +954,186 @@ def draw_static_slide_span(
             left, right, y, travel = next_left, next_right, next_y, next_travel
         return True
 
-    bias = 1 / (1 + ratio) - 0.5
-    # E(mid) - average(E(start), E(end)) over two original steps.
-    bend = 0.0
-    if ease_type == EaseType.IN_QUAD:
-        bend = -step * step
-    elif ease_type == EaseType.OUT_QUAD:
-        bend = step * step
-    prev_frac = 0.0
-    prev_size = head.size
-    lane_delta = tail.lane - head.lane
-    size_delta = tail.size - head.size
-    quality = max(1.0, style.quality)
-    tolerance = CONNECTOR_CURVE_ERROR * ratio / (2 * quality * quality)
-    for i in range(2, count + 1, 2):
-        sample = i * step
-        frac = ease(ease_type, sample)
-        size = lerp(head.size, tail.size, frac)
-        lane = lerp(head.lane, tail.lane, frac)
-        travel = b if i == count else cache.at(lerp(start, end, sample))
-        width = travel * DynamicLayout.w_scale
-        next_left = (lane - size) * width + DynamicLayout.x_translate
-        next_right = (lane + size) * width + DynamicLayout.x_translate
-        next_y = travel * DynamicLayout.h_scale + DynamicLayout.t
-        quad = Quad(bl=Vec2(left, y), br=Vec2(right, y), tl=Vec2(next_left, next_y), tr=Vec2(next_right, next_y))
-        # Horizontal deviation from the projected chord in units of the
-        # lane change times the middle width. Straight pairs need one quad.
-        offset = bend + bias * (frac - prev_frac)
-        if abs(offset) * curve.lane_change * width <= tolerance:
+    if count == 2:
+        # A single pair has no neighbour to fit. The projected midpoint
+        # fraction is fixed by the travel ratio, including variable widths.
+        quad = layout_slide_connector_segment(head.lane, head.size, a, tail.lane, tail.size, b)
+        bias = 1 / (1 + ratio) - 0.5
+        offset = bias
+        if ease_type == EaseType.IN_QUAD:
+            offset -= 0.25
+        elif ease_type == EaseType.OUT_QUAD:
+            offset += 0.25
+        tolerance = CONNECTOR_CURVE_ERROR / (2 * max(1.0, style.quality) ** 2)
+        if abs(offset) * curve.lane_change * (a * ratio) * DynamicLayout.w_scale <= tolerance:
             draw(quad)
         else:
-            draw_slide_pair(
-                quad, ratio, bias, offset, prev_size, size, lane_delta, size_delta, style, z, normal, active
-            )
-        prev_frac, prev_size = frac, size
-        left, right, y = next_left, next_right, next_y
-    if count % 2:
-        end_left = (tail.lane - tail.size) * wb * DynamicLayout.w_scale + DynamicLayout.x_translate
-        end_right = (tail.lane + tail.size) * wb * DynamicLayout.w_scale + DynamicLayout.x_translate
-        draw(Quad(bl=Vec2(left, y), br=Vec2(right, y), tl=Vec2(end_left, y1), tr=Vec2(end_right, y1)))
+            half_width = lerp(head.size / ratio, tail.size * ratio, 0.5 + 2 * bias)
+            scale = 2 * offset / half_width
+            lane_delta = tail.lane - head.lane
+            size_delta = tail.size - head.size
+            cp1 = Vec2(-1 + (lane_delta - size_delta) * scale, 4 * bias)
+            cp2 = Vec2(1 + (lane_delta + size_delta) * scale, 4 * bias)
+            if normal > 0:
+                style.normal_sprite.draw_curved_lr(quad, cp1, cp2, 2, z=z.tuple, a=normal)
+            if active > 0:
+                style.active_sprite.draw_curved_lr(quad, cp1, cp2, 2, z=(z.z1, z.z2, z.z3, style.active_z4), a=active)
+        return True
+    za = +z
+    za.z4 = style.active_z4
+    draw_projected_slide(
+        head.lane,
+        head.size,
+        tail.lane,
+        tail.size,
+        a,
+        b,
+        count,
+        ratio,
+        -1.0 if ease_type == EaseType.IN_QUAD else 1.0 if ease_type == EaseType.OUT_QUAD else 0.0,
+        style.quality,
+        style.normal_sprite,
+        style.active_sprite,
+        z,
+        za,
+        normal,
+        active,
+    )
     return True
 
 
-def draw_slide_pair(
-    quad: Quad,
+def slide_fit_error_squared(dx: Vec2, dy: float) -> float:
+    # x and y components of dx are the horizontal errors of the two edges.
+    return max(abs(dx.x), abs(dx.y)) ** 2 + dy * dy
+
+
+def draw_projected_slide(
+    lane0: float,
+    size0: float,
+    lane1: float,
+    size1: float,
+    a: float,
+    b: float,
+    count: int,
     ratio: float,
-    bias: float,
-    offset: float,
-    start_size: float,
-    end_size: float,
-    lane_delta: float,
-    size_delta: float,
-    style: ConnectorRenderInfo,
+    bow: float,
+    quality: float,
+    normal_sprite: Sprite,
+    active_sprite: Sprite,
     z: ZIndexes,
+    za: ZIndexes,
     normal: float,
     active: float,
 ):
-    # For endpoints A, B and midpoint M, the quadratic control point is
-    # 2*M - (A+B)/2. DrawCurvedLR expects bilinear coordinates in [-1,1]
-    # units of the quad. Divide by the interpolated half-width at that height.
-    half_width = lerp(start_size / ratio, end_size * ratio, 0.5 + 2 * bias)
-    scale = 2 * offset / half_width
-    cp1 = Vec2(-1 + (lane_delta - size_delta) * scale, 4 * bias)
-    cp2 = Vec2(1 + (lane_delta + size_delta) * scale, 4 * bias)
-    if normal > 0:
-        style.normal_sprite.draw_curved_lr(quad, cp1, cp2, 2, z=z.tuple, a=normal)
-    if active > 0:
-        style.active_sprite.draw_curved_lr(quad, cp1, cp2, 2, z=(z.z1, z.z2, z.z3, style.active_z4), a=active)
+    """Fit adjacent projected draws on the original uniform sample grid."""
+    start = Vec2(lane0 - size0, lane0 + size0)
+    finish = Vec2(lane1 - size1, lane1 + size1)
+    delta = finish - start
+    scale = DynamicLayout.w_scale
+    offset = Vec2(DynamicLayout.x_translate, DynamicLayout.x_translate)
+    step = 1 / count
+    height = DynamicLayout.h_scale
+    tolerance = CONNECTOR_CURVE_ERROR / (2 * max(1.0, quality) ** 2)
+    bound = tolerance * tolerance
+
+    def edge(index: int, travel: float) -> Vec2:
+        result = +Vec2
+        if index == count:
+            # Match layout_slide_connector_segment at the seam, down to
+            # the multiplication order of each projected endpoint.
+            result @= finish * b * scale + offset
+        else:
+            t = index * step
+            result @= (start + delta * (t + bow * t * (1 - t))) * (travel * scale) + offset
+        return result
+
+    # Store heights in travel units until the draw. With exponential
+    # approach every pair has the same projected midpoint fraction.
+    f = 1 / (1 + ratio)
+    p0 = start * a * scale + offset
+    y0 = a
+    i = 0
+    while i < count:
+        n = 1
+        curved = False
+        y1 = b if i + 1 == count else y0 * ratio
+        p1 = edge(i + 1, y1)
+        end = +p1
+        last = y1
+        control = +Vec2
+        cy = 0.0
+        if i + 2 <= count:
+            y2 = b if i + 2 == count else y1 * ratio
+            p2 = edge(i + 2, y2)
+            end @= p2
+            last = y2
+            n = 2
+            deviation = p1 - lerp(p0, p2, f)
+            curved = max(abs(deviation.x), abs(deviation.y)) > tolerance
+            if curved:
+                # Exact fallback for a two-segment draw.
+                control @= p1 * 2 - (p0 + p2) * 0.5
+                cy = 2 * y1 - (y0 + y2) * 0.5
+                if i + 3 <= count:
+                    y3 = b if i + 3 == count else y2 * ratio
+                    p3 = edge(i + 3, y3)
+                    if i + 3 == count:
+                        # Least squares with fixed endpoints. At 1/3 and
+                        # 2/3 the residuals are equal and opposite.
+                        err = (p2 - p1) * 3 - (p3 - p0)
+                        ey = ((y2 - y1) * 3 - (y3 - y0)) * height
+                        if slide_fit_error_squared(err, ey) <= 36 * bound:
+                            candidate = ((p1 + p2) * 9 - (p0 + p3) * 5) / 8
+                            ty = ((y1 + y2) * 9 - (y0 + y3) * 5) / 8
+                            if y3 < ty < y0 and candidate.x < candidate.y:
+                                control @= candidate
+                                cy = ty
+                                end @= p3
+                                last = y3
+                                n = 3
+                    else:
+                        y4 = b if i + 4 == count else y3 * ratio
+                        p4 = edge(i + 4, y4)
+                        # Interpolate p2 exactly. Check both quarter points
+                        # against the previous tessellation, including Y.
+                        d = p3 - lerp(p2, p4, f)
+                        if max(abs(d.x), abs(d.y)) > tolerance:
+                            e1 = p0 * 3 + p2 * 6 - p4 - p1 * 8
+                            e3 = p4 * 3 + p2 * 6 - p0 - p3 * 8
+                            h1 = (3 * y0 + 6 * y2 - y4 - 8 * y1) * height
+                            h3 = (3 * y4 + 6 * y2 - y0 - 8 * y3) * height
+                            if max(slide_fit_error_squared(e1, h1), slide_fit_error_squared(e3, h3)) <= 64 * bound:
+                                candidate = p2 * 2 - (p0 + p4) * 0.5
+                                ty = 2 * y2 - (y0 + y4) * 0.5
+                                if y4 < ty < y0 and candidate.x < candidate.y:
+                                    control @= candidate
+                                    cy = ty
+                                    end @= p4
+                                    last = y4
+                                    n = 4
+
+        bottom = y0 * height + DynamicLayout.t
+        top = last * height + DynamicLayout.t
+        quad = Quad(bl=Vec2(p0.x, bottom), br=Vec2(p0.y, bottom), tl=Vec2(end.x, top), tr=Vec2(end.y, top))
+        if not curved:
+            if normal > 0:
+                normal_sprite.draw(quad, z=z.tuple, a=normal)
+            if active > 0:
+                active_sprite.draw(quad, z=za.tuple, a=active)
+        else:
+            # Sonolus uses bilinear control coordinates in [-1, 1].
+            v = (cy - y0) / (last - y0)
+            span = lerp(p0, end, v)
+            factor = 2 / (span.y - span.x)
+            cp1 = Vec2(-1 + (control.x - span.x) * factor, 2 * v - 1)
+            cp2 = Vec2(1 + (control.y - span.y) * factor, 2 * v - 1)
+            if normal > 0:
+                normal_sprite.draw_curved_lr(quad, cp1, cp2, n, z=z.tuple, a=normal)
+            if active > 0:
+                active_sprite.draw_curved_lr(quad, cp1, cp2, n, z=za.tuple, a=active)
+        i += n
+        p0 @= end
+        y0 = last
 
 
 def elevated_guide_count(kind: EaseType, dx: float, dy: float, quality: float) -> int:
@@ -1049,7 +1169,7 @@ def elevated_guide_count(kind: EaseType, dx: float, dy: float, quality: float) -
     return max(2, count)
 
 
-def draw_elevated_guide(
+def draw_elevated_connector(
     style: ConnectorRenderInfo,
     state: ConnectorVisualState,
     kind: EaseType,
@@ -1065,6 +1185,7 @@ def draw_elevated_guide(
     z: ZIndexes,
     za: ZIndexes,
     animation_start: float,
+    slide: bool = False,
 ) -> bool:
     opacity = clamp(get_alpha(target) * alpha * style.alpha, 0, 1)
     if opacity <= 0:
@@ -1092,7 +1213,13 @@ def draw_elevated_guide(
     animate = state == ConnectorVisualState.ACTIVE and style.active_sprite.is_available and Options.connector_animation
     normal, active = opacity, 0.0
     if animate:
-        normal, active = guide_opacities(opacity, connector_animation_mix(animation_start))
+        mix = connector_animation_mix(animation_start)
+        if slide:
+            normal, active = slide_opacities(opacity, mix)
+        else:
+            normal, active = guide_opacities(opacity, mix)
+    elif state == ConnectorVisualState.INACTIVE:
+        normal *= 0.5
     h0, h1 = head.projection.elevation, tail.projection.elevation
     left, right, height, depth = l0, r0, y0, h0
     for i in range(1, count + 1):
@@ -1267,7 +1394,7 @@ def draw_connector(
                 elevation_dynamic
                 and unattached_endpoints
                 and same_stage
-                and is_guide_connector(base_kind)
+                and (is_guide_connector(base_kind) or is_slide_base(base_kind))
                 and head_target_time == tail_target_time
                 and head_visual_progress == tail_visual_progress
                 and DynamicLayout.progress_start <= head_visual_progress <= DynamicLayout.progress_cutoff
@@ -1289,7 +1416,7 @@ def draw_connector(
                 and head_transform.ty == tail_transform.ty
                 and head_transform.projection.a11 > 0
                 and tail_transform.projection.a11 > 0
-                and draw_elevated_guide(
+                and draw_elevated_connector(
                     render_info,
                     visual_state,
                     ease_type,
@@ -1305,6 +1432,7 @@ def draw_connector(
                     z_normal,
                     z_active,
                     animation_start_time,
+                    slide=is_slide_base(base_kind),
                 )
             ):
                 return
@@ -1312,7 +1440,7 @@ def draw_connector(
                 elevation_dynamic
                 and unattached_endpoints
                 and ease_type == EaseType.LINEAR
-                and is_guide_connector(base_kind)
+                and (is_guide_connector(base_kind) or is_slide_base(base_kind))
                 and head_visual_progress == tail_visual_progress
                 and head_target_time == tail_target_time
                 and head_size > 0
@@ -1339,7 +1467,7 @@ def draw_connector(
                 if quad_touches_screen(bar, 0.0):
                     z_normal.z2 += start.elevation
                     z_active.z2 += start.elevation
-                    draw_straight_guide(
+                    draw_straight_connector(
                         bar,
                         render_info,
                         visual_state,
@@ -1349,6 +1477,7 @@ def draw_connector(
                         tail_alpha,
                         head_target_time,
                         animation_start_time,
+                        slide=is_slide_base(base_kind),
                     )
                 return
             # Split in-out steps at the jump.
@@ -2668,10 +2797,15 @@ def draw_connector_default(
             and (transforms_equal or stage_transform_is_identity(tail_transform))
         )
     )
+    if base_kind is None:
+        base_kind = get_connector_base_kind(kind)
+    slide = is_slide_base(base_kind)
     if (
         shared_transform
-        and ease_type == EaseType.LINEAR
-        and is_guide_connector(kind)
+        and (
+            (ease_type == EaseType.LINEAR and is_guide_connector(kind))
+            or (slide and EaseType.LINEAR <= ease_type <= EaseType.OUT_QUAD)
+        )
         and not ease_over_elevation
         and not mask_enabled
         and min(head_size, tail_size) > 0
@@ -2697,7 +2831,18 @@ def draw_connector_default(
         quality = get_connector_quality_option(kind, base_kind=base_kind)
     circular_fracs = alloc(VarArray[float, Dim[128]])
     circular_fracs.clear()
-    if ease_over_elevation and quality > 0:
+    if (
+        slide
+        and shared_transform
+        and not ease_over_elevation
+        and not mask_enabled
+        and head_lane == tail_lane
+        and head_size == tail_size
+        and head_alpha == tail_alpha
+    ):
+        # A rigid stage moves the entire strip together, even while held.
+        geometry_detail = 0.0
+    elif ease_over_elevation and quality > 0:
         assert elevation_transform is not None
         elevation_connector_fracs(
             circular_fracs,
@@ -2768,9 +2913,6 @@ def draw_connector_default(
             end_travel,
         )
 
-    if base_kind is None:
-        base_kind = get_connector_base_kind(kind)
-    slide = is_slide_base(base_kind)
     if (
         geometry_detail * quality <= 1
         and head_alpha == tail_alpha
@@ -2891,7 +3033,7 @@ def draw_connector_default(
         and head_lane == tail_lane
         and head_size == tail_size
         and head_size > 0
-        and is_guide_connector(kind)
+        and (guide or slide)
     ):
         draw_lane_fade(
             head_lane,
@@ -2916,6 +3058,7 @@ def draw_connector_default(
             z_normal,
             z_active,
             pair_slices=can_pair_guide_slices(segment_count, geometry_detail, alpha_range, quality),
+            slide=slide,
         )
         return
     # Use fewer segments where the curve bends less.
@@ -2961,7 +3104,7 @@ def draw_connector_default(
         segment_count > 1
         and (
             (guide and not has_transform and not mask_enabled)
-            or (slide and not heterogeneous_endpoints and alpha_range == 0)
+            or (slide and not heterogeneous_endpoints and (alpha_range == 0 or not mask_enabled))
         )
         and not render_cache.camera_rotated
         and not ease_over_elevation
@@ -2979,6 +3122,57 @@ def draw_connector_default(
         and min(start_travel, end_travel) > 0
         and abs(log(end_travel / start_travel)) < segment_count
     )
+    if (
+        pair_slices
+        and slide
+        and segment_count >= 3
+        and not has_transform
+        and not mask_enabled
+        and start_travel > end_travel
+        and head_alpha == tail_alpha
+        and start_size > 0
+        and end_size > 0
+        and 0 <= start_ease_frac < end_ease_frac <= 1
+    ):
+        ratio = (end_travel / start_travel) ** (1 / segment_count)
+        if ratio < 1 - 1e-7:
+            # Restrict the quadratic to this visible interval. Normalize
+            # again after clipping or advancing the head along a held slide.
+            bow = 0.0
+            if constant_interp_frac < 0 and abs(tail_eased - head_eased) >= 1e-6:
+                if ease_type == EaseType.IN_QUAD:
+                    bow = -(end_ease_frac - start_ease_frac) / (end_ease_frac + start_ease_frac)
+                elif ease_type == EaseType.OUT_QUAD:
+                    bow = (end_ease_frac - start_ease_frac) / (2 - end_ease_frac - start_ease_frac)
+            normal = clamp(head_alpha * alpha_option, 0, 1)
+            active = 0.0
+            if (
+                visual_state == ConnectorVisualState.ACTIVE
+                and active_sprite.is_available
+                and Options.connector_animation
+            ):
+                normal, active = slide_opacities(normal, connector_animation_mix(segment_head_target_time))
+            elif visual_state == ConnectorVisualState.INACTIVE:
+                normal *= 0.5
+            draw_projected_slide(
+                start_lane,
+                start_size,
+                end_lane,
+                end_size,
+                start_travel,
+                end_travel,
+                segment_count,
+                ratio,
+                bow,
+                quality,
+                normal_sprite,
+                active_sprite,
+                z_normal,
+                z_active,
+                normal,
+                active,
+            )
+            return
     mid_lane, mid_size, mid_travel = 0.0, 0.0, 0.0
     pending_pair = False
     if pair_slices and has_transform:
@@ -3241,6 +3435,7 @@ def draw_lane_fade(
     z_active: ZIndexes,
     target_lane: float | None = None,
     pair_slices: bool = False,
+    slide: bool = False,
 ):
     step = 1 / count
     travel = start_travel
@@ -3278,7 +3473,19 @@ def draw_lane_fade(
                 layout @= Quad(
                     bl=Vec2(next_left, next_y), br=Vec2(next_right, next_y), tl=Vec2(left, y), tr=Vec2(right, y)
                 )
-            if animate:
+            if slide:
+                draw_connector_quad(
+                    layout,
+                    visual_state,
+                    normal_sprite,
+                    active_sprite,
+                    z_normal,
+                    z_active,
+                    a,
+                    animation_start_time,
+                    slide=True,
+                )
+            elif animate:
                 draw_animated_guide(layout, normal_sprite, active_sprite, z_normal, z_active, a, mix)
             else:
                 normal_sprite.draw(layout, z=z_normal.tuple, a=a)
@@ -3444,7 +3651,7 @@ def slide_opacities(alpha: float, mix: float) -> tuple[float, float]:
     # Both slide textures have the same transverse alpha profile. Preserve
     # the original opacity at CONNECTOR_TEXTURE_ALPHA when one layer is faint.
     normal, active = connector_opacities(alpha, mix)
-    if min(normal, active) <= 1 / 64:
+    if min(normal, active) <= 1 / 48:
         if normal >= active:
             normal, active = alpha, 0.0
         else:
@@ -3518,7 +3725,7 @@ def draw_connector_full_screen(
         )
 
 
-def draw_straight_guide(
+def draw_straight_connector(
     bar: Quad,
     style: ConnectorRenderInfo,
     visual_state: ConnectorVisualState,
@@ -3528,6 +3735,7 @@ def draw_straight_guide(
     tail_alpha: float,
     target_time: float,
     animation_start_time: float,
+    slide: bool = False,
 ):
     # Match the original bisection grid and midpoint alpha without projecting
     # intermediate samples or allocating a fraction list.
@@ -3538,6 +3746,32 @@ def draw_straight_guide(
             count *= 2
     opacity = get_alpha(target_time) * style.alpha
     if opacity <= 0:
+        return
+    if slide:
+        # The subdivision count is a power of two. Keep the original
+        # grid boundaries and sample the midpoint of each accepted pair.
+        if can_pair_guide_slices(count, 0, abs(tail_alpha - head_alpha) * opacity, style.quality):
+            count //= 2
+        left = +bar.bl
+        right = +bar.br
+        for i in range(1, count + 1):
+            next_left = lerp(bar.bl, bar.tl, i / count)
+            next_right = lerp(bar.br, bar.tr, i / count)
+            a = clamp(lerp(head_alpha, tail_alpha, (i - 0.5) / count) * opacity, 0, 1)
+            if a > 0:
+                draw_connector_quad(
+                    Quad(bl=left, br=right, tl=next_left, tr=next_right),
+                    visual_state,
+                    style.normal_sprite,
+                    style.active_sprite,
+                    z_normal,
+                    z_active,
+                    a,
+                    animation_start_time,
+                    slide=True,
+                )
+            left @= next_left
+            right @= next_right
         return
     # Every slice uses the same sprites and animation phase. Only alpha varies.
     animate = (
