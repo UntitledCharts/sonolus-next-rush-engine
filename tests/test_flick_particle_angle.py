@@ -22,4 +22,4 @@ class FlickParticleAngleTests(unittest.TestCase):
                 with self.subTest(kind=kind, direction=direction):
                     v1 = 40 if kind.name.startswith("CRIT_") else 15
                     assert flick_particle_angle(kind, direction, Version.v1) == sign * v1
-                    assert flick_particle_angle(kind, direction, Version.v3) == sign * 22.5
+                    assert flick_particle_angle(kind, direction, Version.v3) == sign * 15

@@ -1123,18 +1123,17 @@ def schedule_note_particles(
 def flick_particle_angle(kind: NoteKind, direction: FlickDirection, version: Version) -> float:
     if direction in (FlickDirection.UP_OMNI, FlickDirection.DOWN_OMNI):
         return 0.0
-    degree = 22.5
-    if version == Version.v1:
-        # The 2.7.0 slash effect uses different rotations for normal and critical flicks.
-        critical = kind in (
-            NoteKind.CRIT_FLICK,
-            NoteKind.CRIT_HEAD_FLICK,
-            NoteKind.CRIT_TAIL_FLICK,
-            NoteKind.CRIT_TRACE_FLICK,
-            NoteKind.CRIT_HEAD_TRACE_FLICK,
-            NoteKind.CRIT_TAIL_TRACE_FLICK,
-        )
-        degree = 40.0 if critical else 15.0
+    # 7.2.0 uses 15 degrees for both effects. Only 2.7.0 critical flicks use 40.
+    degree = 15.0
+    if version == Version.v1 and kind in (
+        NoteKind.CRIT_FLICK,
+        NoteKind.CRIT_HEAD_FLICK,
+        NoteKind.CRIT_TAIL_FLICK,
+        NoteKind.CRIT_TRACE_FLICK,
+        NoteKind.CRIT_HEAD_TRACE_FLICK,
+        NoteKind.CRIT_TAIL_TRACE_FLICK,
+    ):
+        degree = 40.0
     return degree if direction in (FlickDirection.UP_LEFT, FlickDirection.DOWN_RIGHT) else -degree
 
 
