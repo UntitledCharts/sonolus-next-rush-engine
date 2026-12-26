@@ -45,9 +45,12 @@ LAYER_SKILL_ETC = 23.6
 LAYER_JUDGMENT = 23.8
 LAYER_OVERLAY = 24
 
-NOTE_TIME_DEPTH_SCALE = 0.001
-NOTE_ICON_DEPTH = -0.0001
-HELD_NOTE_DEPTH = 3.0
+# Half-millisecond ticks keep the icon lead integral before scaling to depth.
+NOTE_TICKS_PER_SECOND = 2000
+NOTE_ICON_LEAD = 200
+HELD_NOTE_TICKS = 3000 * NOTE_TICKS_PER_SECOND
+NOTE_ORDER_STRIDE = 16  # Directions and connector offsets occupy slots 0..11.
+NOTE_ORDER_UNIT = 1 / 65536  # One f32 ULP at lane 128.
 
 
 class Layer(Record):
@@ -230,14 +233,21 @@ def get_note_z(
     icon: bool = False,
 ) -> ZIndexes:
     layer = resolve_layer(layer)
-    depth = target_time * NOTE_TIME_DEPTH_SCALE
+    ticks = round(target_time * NOTE_TICKS_PER_SECOND)
     lane_order = -lane_start
     if held:
-        depth = HELD_NOTE_DEPTH - depth
+        ticks = HELD_NOTE_TICKS - ticks
         lane_order = lane_start
     if icon:
-        depth += NOTE_ICON_DEPTH
-    return ZIndexes(layer.layer, elevation + layer.sublayer * 0.01, -depth, lane_order + etc * 1e-6)
+        ticks -= NOTE_ICON_LEAD
+        # At exactly 100 ms on the same lane, even a trace icon clears all bodies.
+        etc += 3 * NOTE_ORDER_STRIDE
+    return ZIndexes(
+        layer.layer,
+        elevation + layer.sublayer * 0.01,
+        -ticks * (0.001 / NOTE_TICKS_PER_SECOND),
+        lane_order + etc * NOTE_ORDER_UNIT,
+    )
 
 
 def resolve_layer(layer: Layer | float) -> Layer:

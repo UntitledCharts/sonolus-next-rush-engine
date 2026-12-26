@@ -9,7 +9,7 @@ from sonolus.script.easing import ease_in_cubic
 from sonolus.script.effect import Effect
 from sonolus.script.interval import Interval, lerp, unlerp_clamped
 from sonolus.script.quad import Quad
-from sonolus.script.runtime import is_tutorial, is_watch, level_life, level_score, time
+from sonolus.script.runtime import is_preview, is_tutorial, is_watch, level_life, level_score, time
 from sonolus.script.sprite import Sprite
 from sonolus.script.vec import Vec2
 
@@ -47,6 +47,7 @@ from sekai.lib.effect import EMPTY_EFFECT, SFX_DISTANCE, Effects, first_availabl
 from sekai.lib.layer import (
     LAYER_NOTE_ARROW,
     LAYER_NOTE_ARROW_CRITICAL,
+    NOTE_ORDER_STRIDE,
     Layer,
     ZIndexes,
     get_note_z,
@@ -406,7 +407,7 @@ def draw_note(
         sprite_set = get_note_sprite_set(kind, direction, style)
     if order_lane is None:
         order_lane = lane - size
-    body_order = -1 if kind in (NoteKind.NORM_TRACE, NoteKind.CRIT_TRACE) else 0
+    body_order = note_family_order(kind)
     draw_note_body(
         sprite_set.body,
         kind,
@@ -420,9 +421,21 @@ def draw_note(
         order_lane=order_lane,
     )
     draw_note_arrow(
-        sprite_set.arrow, kind, lane, size, travel, target_time, direction, transform, note_alpha, order_lane=order_lane
+        sprite_set.arrow,
+        kind,
+        lane,
+        size,
+        travel,
+        target_time,
+        direction,
+        transform,
+        note_alpha,
+        family_order=body_order,
+        order_lane=order_lane,
     )
-    draw_note_tick(sprite_set.tick, lane, travel, target_time, transform, note_alpha, order_lane=order_lane)
+    draw_note_tick(
+        sprite_set.tick, lane, travel, target_time, transform, note_alpha, etc=body_order, order_lane=order_lane
+    )
 
 
 def draw_slide_note_head(
@@ -458,7 +471,7 @@ def draw_slide_note_head(
             assert_never(connector_kind)
     travel = approach(visual_progress)
     sprite_set = get_note_sprite_set(kind, FlickDirection.UP_OMNI, style)
-    etc = get_active_connector_z_offset(connector_kind, False)
+    etc = note_family_order(kind) + get_active_connector_z_offset(connector_kind, False)
     if order_lane is None:
         order_lane = lane - size
     draw_note_body(
@@ -630,27 +643,33 @@ def get_note_sprite_set(
     return result
 
 
+def note_family_order(kind: NoteKind) -> int:
+    """Break ties within a lane, including both ends of a hold."""
+    if kind in (
+        NoteKind.NORM_TRACE,
+        NoteKind.CRIT_TRACE,
+        NoteKind.NORM_HEAD_TRACE,
+        NoteKind.CRIT_HEAD_TRACE,
+        NoteKind.NORM_TAIL_TRACE,
+        NoteKind.CRIT_TAIL_TRACE,
+    ):
+        return -2 * NOTE_ORDER_STRIDE
+    if kind in (
+        NoteKind.NORM_TRACE_FLICK,
+        NoteKind.CRIT_TRACE_FLICK,
+        NoteKind.NORM_HEAD_TRACE_FLICK,
+        NoteKind.CRIT_HEAD_TRACE_FLICK,
+        NoteKind.NORM_TAIL_TRACE_FLICK,
+        NoteKind.CRIT_TAIL_TRACE_FLICK,
+    ):
+        return -NOTE_ORDER_STRIDE
+    return 0
+
+
 def get_note_body_layer(kind: NoteKind) -> Layer:
-    result = +Layer
-    match kind:
-        case (
-            NoteKind.NORM_TRACE
-            | NoteKind.CRIT_TRACE
-            | NoteKind.NORM_TRACE_FLICK
-            | NoteKind.CRIT_TRACE_FLICK
-            | NoteKind.NORM_HEAD_TRACE
-            | NoteKind.CRIT_HEAD_TRACE
-            | NoteKind.NORM_HEAD_TRACE_FLICK
-            | NoteKind.CRIT_HEAD_TRACE_FLICK
-            | NoteKind.NORM_TAIL_TRACE
-            | NoteKind.CRIT_TAIL_TRACE
-            | NoteKind.NORM_TAIL_TRACE_FLICK
-            | NoteKind.CRIT_TAIL_TRACE_FLICK
-            | NoteKind.DAMAGE
-        ):
-            result @= layers.note_slim_body
-        case _:
-            result @= layers.note_body
+    result = +layers.note_body
+    if is_preview() and (kind == NoteKind.DAMAGE or note_family_order(kind) != 0):
+        result @= layers.note_slim_body
     return result
 
 
@@ -743,6 +762,7 @@ def draw_note_arrow(
     transform: StageScreenTransform,
     note_alpha: float,
     *,
+    family_order: int = 0,
     order_lane: float | None = None,
 ):
     arrow_sprite = sprites.get_sprite(size, direction)
@@ -765,7 +785,7 @@ def draw_note_arrow(
         get_flick_layer(kind),
         target_time,
         lane_start,
-        etc=direction + 6 * (not is_critical(kind)),
+        etc=family_order + direction + 6 * (not is_critical(kind)),
         elevation=transform.elevation,
     )
     anchor = transformed_vec_at(lane, travel)
@@ -1123,7 +1143,7 @@ def schedule_note_particles(
 def flick_particle_angle(kind: NoteKind, direction: FlickDirection, version: Version) -> float:
     if direction in (FlickDirection.UP_OMNI, FlickDirection.DOWN_OMNI):
         return 0.0
-    # 7.2.0 uses 15 degrees for both effects. Only 2.7.0 critical flicks use 40.
+    # Only V1 critical flicks use the wider rotation.
     degree = 15.0
     if version == Version.v1 and kind in (
         NoteKind.CRIT_FLICK,
