@@ -530,6 +530,9 @@ class BaseSkin:
     v3: Sprite = sprite("Never delete the sekai version checker=v3")
     v1: Sprite = sprite("Never delete the sekai version checker=v1")
 
+    short_v1: Sprite = sprite("v1")
+    short_v3: Sprite = sprite("v3")
+
 
 EMPTY_SPRITE = Sprite(-1)
 EMPTY_SPRITE_GROUP = SpriteGroup(-1, 1)
@@ -1098,13 +1101,11 @@ class UIChecker(Record):
     v3: Sprite
 
     @property
-    def check(self):
-        result = 0
-        if self.v1.is_available:
-            result = Version.v1
-        else:
-            result = Version.v3
-        return result
+    def check(self) -> Version:
+        # Short markers override legacy names. V1 wins ties within each pair.
+        if BaseSkin.short_v1.is_available or (not BaseSkin.short_v3.is_available and self.v1.is_available):
+            return Version.v1
+        return Version.v3
 
 
 EMPTY_ACTIVE_CONNECTION_SPRITE_SET = ActiveConnectionSpriteSet(

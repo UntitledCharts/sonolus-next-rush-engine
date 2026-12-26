@@ -312,6 +312,9 @@ class BaseParticles:
         f"Sekai Critical Slide Connector Slot Linear {color}" for color in PARTICLE_COLORS
     )
 
+    short_v1: Particle = particle("v1")
+    short_v3: Particle = particle("v3")
+
 
 EMPTY_PARTICLE = Particle(-1)
 
@@ -421,13 +424,11 @@ class UIChecker(Record):
     v3: Particle
 
     @property
-    def check(self):
-        result = 0
-        if self.v1.is_available:
-            result = Version.v1
-        else:
-            result = Version.v3
-        return result
+    def check(self) -> Version:
+        # Short markers override legacy names. V1 wins ties within each pair.
+        if BaseParticles.short_v1.is_available or (not BaseParticles.short_v3.is_available and self.v1.is_available):
+            return Version.v1
+        return Version.v3
 
 
 EMPTY_NOTE_PARTICLE_SET = NoteParticleSet(
