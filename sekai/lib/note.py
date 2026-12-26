@@ -1120,6 +1120,24 @@ def schedule_note_particles(
         )
 
 
+def flick_particle_angle(kind: NoteKind, direction: FlickDirection, version: Version) -> float:
+    if direction in (FlickDirection.UP_OMNI, FlickDirection.DOWN_OMNI):
+        return 0.0
+    degree = 22.5
+    if version == Version.v1:
+        # The 2.7.0 slash effect uses different rotations for normal and critical flicks.
+        critical = kind in (
+            NoteKind.CRIT_FLICK,
+            NoteKind.CRIT_HEAD_FLICK,
+            NoteKind.CRIT_TAIL_FLICK,
+            NoteKind.CRIT_TRACE_FLICK,
+            NoteKind.CRIT_HEAD_TRACE_FLICK,
+            NoteKind.CRIT_TAIL_TRACE_FLICK,
+        )
+        degree = 40.0 if critical else 15.0
+    return degree if direction in (FlickDirection.UP_LEFT, FlickDirection.DOWN_RIGHT) else -degree
+
+
 def handle_note_particles(
     kind: NoteKind,
     effect_kind: NoteEffectKind,
@@ -1185,28 +1203,7 @@ def handle_note_particles(
                 aura_limit=aura_limit,
             )
         if component in (-1, 2) and particles.directional.is_available:
-            degree = (
-                45
-                if kind
-                in (
-                    NoteKind.CRIT_FLICK,
-                    NoteKind.CRIT_HEAD_FLICK,
-                    NoteKind.CRIT_HEAD_TRACE_FLICK,
-                    NoteKind.CRIT_TAIL_FLICK,
-                    NoteKind.CRIT_TAIL_TRACE_FLICK,
-                )
-                and LevelConfig.particle_version == Version.v1
-                else 22.5
-            )
-            match direction:
-                case FlickDirection.UP_OMNI | FlickDirection.DOWN_OMNI:
-                    shear = 0
-                case FlickDirection.UP_LEFT | FlickDirection.DOWN_RIGHT:
-                    shear = degree
-                case FlickDirection.UP_RIGHT | FlickDirection.DOWN_LEFT:
-                    shear = -degree
-                case _:
-                    assert_never(direction)
+            shear = flick_particle_angle(kind, direction, LevelConfig.particle_version)
             emit_particle(
                 particles.directional,
                 billboard(layout_rotated2_linear_effect(lane, degree=shear, y_offset=y_offset)),
