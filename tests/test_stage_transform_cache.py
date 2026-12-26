@@ -128,6 +128,7 @@ class StageTransformCacheTests(unittest.TestCase):
                                         visual_transform=+layout.StageTransform,
                                         visual_screen_transform=+layout.StageScreenTransform,
                                         transform_revision=0,
+                                        projection_revision=0,
                                         end_time=100,
                                         fever_boundary=lambda: None,
                                     )
@@ -147,6 +148,7 @@ class StageTransformCacheTests(unittest.TestCase):
                                     ):
                                         stages.update_sequential(stage)
                                         assert compute.call_count == 1
+                                        assert stage.projection_revision == 1
                                         head: Any = SimpleNamespace(
                                             stage_ref=SimpleNamespace(index=index + 1, get=lambda stage=stage: stage),
                                             elevation=0,

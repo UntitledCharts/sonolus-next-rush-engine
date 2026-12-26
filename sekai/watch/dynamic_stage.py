@@ -138,6 +138,7 @@ class WatchDynamicStage(WatchArchetype):
     visual_transform: StageTransform = shared_memory()
     visual_screen_transform: StageScreenTransform = shared_memory()
     transform_revision: int = entity_memory()
+    projection_revision: int = shared_memory()
     draw_props: StageProps = entity_memory()
     props: StageSharedProps = shared_memory()
 
@@ -194,6 +195,7 @@ class WatchDynamicStage(WatchArchetype):
                 self.visual_transform @= self.draw_props.stage_transform()
                 self.visual_screen_transform @= self.visual_transform.to_screen_transform()
                 self.transform_revision = revision
+                self.projection_revision += 1
         if sampling:
             self.props @= self.draw_props.shared()
         self.fever_boundary()

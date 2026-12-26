@@ -1237,6 +1237,23 @@ def draw_elevated_connector(
     return True
 
 
+def connector_layer_state(
+    kind: BaseConnectorKind, state: ConnectorVisualState, presentation: SegmentPresentation, animation_start: float
+) -> tuple[bool, ConnectorVisualState]:
+    """Apply the same guide timing and fake-note rules to every rendering path."""
+    visible = True
+    if is_guide_connector(kind):
+        active = presentation == SegmentPresentation.DEFAULT and time() > animation_start + 0.125
+        state = ConnectorVisualState.ACTIVE if active else ConnectorVisualState.WAITING
+    elif kind in (ConnectorKind.FAKE_ACTIVE_NORMAL, ConnectorKind.FAKE_ACTIVE_CRITICAL, ConnectorKind.FAKE_DAMAGE):
+        visible = not Options.disable_fake_notes
+        if kind == ConnectorKind.FAKE_DAMAGE:
+            state = ConnectorVisualState.WAITING
+        elif state == ConnectorVisualState.INACTIVE:
+            state = ConnectorVisualState.ACTIVE
+    return visible, state
+
+
 def draw_connector(
     kind: ConnectorKind,
     visual_state: ConnectorVisualState,
@@ -1314,46 +1331,12 @@ def draw_connector(
     active_sprite = render_info.active_sprite
     if base_kind == ConnectorKind.NONE:
         return
-    if Options.disable_fake_notes and base_kind in {
-        ConnectorKind.FAKE_ACTIVE_NORMAL,
-        ConnectorKind.FAKE_ACTIVE_CRITICAL,
-        ConnectorKind.FAKE_DAMAGE,
-    }:
+    if not is_guide_connector(base_kind):
+        segment_head_alpha = 1.0
+        segment_tail_alpha = 1.0
+    visible, visual_state = connector_layer_state(base_kind, visual_state, presentation, animation_start_time)
+    if not visible:
         return
-
-    match base_kind:
-        case ConnectorKind.ACTIVE_NORMAL | ConnectorKind.ACTIVE_CRITICAL:
-            segment_head_alpha = 1.0
-            segment_tail_alpha = 1.0
-        case ConnectorKind.FAKE_ACTIVE_NORMAL | ConnectorKind.FAKE_ACTIVE_CRITICAL:
-            segment_head_alpha = 1.0
-            segment_tail_alpha = 1.0
-            if visual_state == ConnectorVisualState.INACTIVE:
-                visual_state = ConnectorVisualState.ACTIVE
-        case (
-            ConnectorKind.GUIDE_NEUTRAL
-            | ConnectorKind.GUIDE_RED
-            | ConnectorKind.GUIDE_GREEN
-            | ConnectorKind.GUIDE_BLUE
-            | ConnectorKind.GUIDE_YELLOW
-            | ConnectorKind.GUIDE_PURPLE
-            | ConnectorKind.GUIDE_CYAN
-            | ConnectorKind.GUIDE_BLACK
-        ):
-            visual_state = (
-                ConnectorVisualState.ACTIVE
-                if presentation == SegmentPresentation.DEFAULT and time() > animation_start_time + 0.125
-                else ConnectorVisualState.WAITING
-            )
-        case ConnectorKind.FAKE_DAMAGE:
-            segment_head_alpha = 1.0
-            segment_tail_alpha = 1.0
-            visual_state = ConnectorVisualState.WAITING
-        case ConnectorKind.DAMAGE:
-            segment_head_alpha = 1.0
-            segment_tail_alpha = 1.0
-        case _:
-            assert_never(base_kind)
 
     if head_alpha_frac < 0:
         head_alpha_frac = safe_unlerp_clamped(segment_head_target_time, segment_tail_target_time, head_target_time)
@@ -3493,67 +3476,120 @@ def draw_lane_fade(
         travel, alpha, target = next_travel, next_alpha, next_target
 
 
-def is_stage_guide(connector: Any, head: Any, tail: Any) -> bool:
-    """An entire straight guide follows one stage, with no judgment or attachment."""
-    return (
+def is_stage_strip(connector: Any, head: Any, tail: Any) -> bool:
+    """Only a rigid, constant-width strip can reuse one projected quad."""
+    if not (
         connector.shared_stage_transform
         and head.stage_ref.index > 0
         and head.elevation == 0
-        and connector.active_head_ref.index <= 0
+        and head.target_time < tail.target_time
+        and not connector.ease_over_elevation
+        and connector.ease_type == EaseType.LINEAR
+        and head.rel_lane == tail.rel_lane
+        and head.size == tail.size
+        and head.size > 0
+    ):
+        return False
+    kind = connector.render_info.base_kind
+    if not is_guide_connector(kind):
+        return kind != ConnectorKind.NONE and connector.segment_head.segment_presentation == SegmentPresentation.DEFAULT
+    return (
+        connector.active_head_ref.index <= 0
         and connector.active_tail_ref.index <= 0
         and (head.active_head_ref.index <= 0 or head.active_head_ref.index == connector.head_ref.index)
         and connector.head_ref.index == connector.segment_head_ref.index
         and connector.tail_ref.index == connector.segment_tail_ref.index
         and head.segment_through_judge_line
         and head.segment_presentation == SegmentPresentation.DEFAULT
-        and head.target_time < tail.target_time
-        and not connector.ease_over_elevation
-        and connector.ease_type == EaseType.LINEAR
-        and is_guide_connector(connector.render_info.base_kind)
-        and head.rel_lane == tail.rel_lane
-        and head.size == tail.size
-        and head.size > 0
         and head.segment_alpha == tail.segment_alpha
     )
 
 
-def draw_stage_guide(style: ConnectorRenderInfo, head: Any, start: float, end: float):
-    # Constant lane, width and opacity need no subdivision or easing. Clip before
-    # projection just like draw_connector_default, including reversed travel.
-    stage = head.stage_ref.get()
-    opacity = clamp(head.segment_alpha * stage.props.note_alpha * style.alpha, 0, 1)
-    if opacity <= 0:
-        return
+class StageStripCache(Record):
+    # Each entity owns one immutable lane offset and width. A positive revision
+    # identifies a projected stage, a negative one an untransformed layout.
+    revision: int
+    lane: float
+    start: float
+    end: float
+    elevation: float
+    quad: Quad
+
+
+def draw_stage_strip(
+    style: ConnectorRenderInfo,
+    head: Any,
+    start: float,
+    end: float,
+    strip: StageStripCache,
+    state: ConnectorVisualState,
+    animation_start: float,
+):
+    # Clamping also rejects equal progress and strips entirely outside the view.
     start = clamp(start, DynamicLayout.progress_start, DynamicLayout.progress_cutoff)
     end = clamp(end, DynamicLayout.progress_start, DynamicLayout.progress_cutoff)
     if start == end:
         return
-    cache = +ApproachCache
-    cache.prepare()
-    transform = head.visual_stage_transform()
-    start, end, a, b = clip_connector_progress_to_screen(
-        start, end, cache.at(start), cache.at(end), transform, True, cache
-    )
-    if start == end:
+    stage = head.stage_ref.get()
+    kind = style.base_kind
+    guide = is_guide_connector(kind)
+    opacity = clamp((head.segment_alpha if guide else 1.0) * stage.props.note_alpha * style.alpha, 0, 1)
+    if opacity <= 0:
+        return
+    visible, state = connector_layer_state(kind, state, SegmentPresentation.DEFAULT, animation_start)
+    if not visible:
         return
     lane = stage.props.pivot_lane + head.rel_lane
-    quad = layout_slide_connector_segment(lane, head.size, a, lane, head.size, b)
+    transformed = stage.props.has_transform()
+    revision = stage.projection_revision if transformed else -DynamicLayout.revision - 1
+    if strip.start != start or strip.end != end or strip.lane != lane or strip.revision != revision:
+        cache = +ApproachCache
+        cache.prepare()
+        # The stage already projected zero-elevation, unattached endpoints.
+        # Without a stage transform clipping only needs zero rotation and offset.
+        transform = +StageTransform
+        if transformed:
+            transform @= stage.visual_transform
+        p, q, a, b = clip_connector_progress_to_screen(
+            start, end, cache.at(start), cache.at(end), transform, True, cache
+        )
+        if p == q:
+            return
+        quad = layout_slide_connector_segment(lane, head.size, a, lane, head.size, b)
+        elevation = 0.0
+        if transformed and not stage_transform_is_identity(transform):
+            projection = stage.visual_screen_transform
+            quad @= projection.transform_quad(quad)
+            elevation = projection.elevation
+        if not quad_touches_screen(quad, 0.0):
+            return
+        strip.start, strip.end, strip.lane, strip.revision = start, end, lane, revision
+        strip.elevation = elevation
+        strip.quad @= quad
+
+    # The stage may fade or a hold may be released while travel is frozen.
     z = +style.z_normal
     z.z3 -= time()
-    if not stage_transform_is_identity(transform):
-        projection = stage.visual_screen_transform
-        quad @= projection.transform_quad(quad)
-        z.z2 += projection.elevation
-    if not quad_touches_screen(quad, 0.0):
-        return
-    if time() > head.target_time + 0.125 and Options.connector_animation and style.active_sprite.is_available:
-        za = +z
-        za.z4 = style.active_z4
-        draw_animated_guide(
-            quad, style.normal_sprite, style.active_sprite, z, za, opacity, connector_animation_mix(head.target_time)
+    z.z2 += strip.elevation
+    if state != ConnectorVisualState.ACTIVE:
+        style.normal_sprite.draw(
+            strip.quad, z=z.tuple, a=opacity * (0.5 if state == ConnectorVisualState.INACTIVE else 1)
         )
-    else:
-        style.normal_sprite.draw(quad, z=z.tuple, a=opacity)
+        return
+    za = +z
+    za.z4 = style.active_z4
+    draw_connector_quad(
+        strip.quad,
+        state,
+        style.normal_sprite,
+        style.active_sprite,
+        z,
+        za,
+        opacity,
+        animation_start,
+        guide=guide,
+        slide=not guide and is_slide_base(kind),
+    )
 
 
 def can_pair_guide_slices(count: int, detail: float, alpha_range: float, quality: float) -> bool:

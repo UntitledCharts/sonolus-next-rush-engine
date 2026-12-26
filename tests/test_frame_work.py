@@ -11,7 +11,7 @@ from sonolus.script.debug import simulation_context
 from sonolus.script.interval import lerp
 
 from sekai.lib import connector as render
-from sekai.lib import layout, sim_line, timescale, timescale_consumer
+from sekai.lib import connector_render, layout, sim_line, timescale, timescale_consumer
 from sekai.lib.connector import ConnectorVisualState, SegmentPresentation
 from sekai.lib.ease import EaseType
 from sekai.lib.layer import ZIndexes
@@ -219,8 +219,9 @@ class FrameWorkTests(unittest.TestCase):
                     assert merged.args[0].tl.y >= call.args[0].tl.y
                 assert original[-1] == paired[-1]
 
-    def test_stage_guide_blends_only_visible_layers_and_preserves_depth(self):
+    def test_stage_strip_reuses_geometry_but_refreshes_layers_and_depth(self):
         style: Any = SimpleNamespace(
+            base_kind=render.ConnectorKind.GUIDE_RED,
             normal_sprite=Mock(),
             active_sprite=Mock(is_available=True),
             alpha=0.6,
@@ -230,13 +231,14 @@ class FrameWorkTests(unittest.TestCase):
         transform = layout.identity_stage_transform()
         transform.tx = 0.2
         stage = SimpleNamespace(
-            props=SimpleNamespace(pivot_lane=1, note_alpha=0.8),
+            props=SimpleNamespace(pivot_lane=1, note_alpha=0.8, has_transform=lambda: True),
+            projection_revision=1,
+            visual_transform=transform,
             visual_screen_transform=layout.StageScreenTransform(1, 0, 0.2, 0, 1, 0.1, 0.3),
         )
         head = SimpleNamespace(
             stage_ref=Mock(get=Mock(return_value=stage)),
             target_time=3,
-            visual_stage_transform=lambda: transform,
             rel_lane=-1,
             size=0.5,
             segment_alpha=0.5,
@@ -253,14 +255,22 @@ class FrameWorkTests(unittest.TestCase):
             patch.object(layout, "current_stage_tilt", return_value=0),
             patch.object(render, "Options", SimpleNamespace(connector_animation=True)),
             patch.object(render, "connector_animation_mix") as phase,
+            patch.object(
+                render, "layout_slide_connector_segment", wraps=render.layout_slide_connector_segment
+            ) as project,
         ):
+            strip = +render.StageStripCache
+
+            def draw_strip(start=0.2, end=0.7, state=ConnectorVisualState.WAITING):
+                render.draw_stage_strip(style, head, start, end, strip, state, head.target_time)
+
             normal = style.normal_sprite.draw
             active = style.active_sprite.draw
             for mix in (0, 0.01, 0.5, 0.99, 1):
                 normal.reset_mock()
                 active.reset_mock()
                 phase.return_value = mix
-                render.draw_stage_guide(style, head, 0.2, 0.7)
+                draw_strip(0.2, 0.7)
                 n, a = render.connector_opacities(0.24, mix)
                 assert normal.call_count == int(mix <= 0.5)
                 assert active.call_count == int(mix >= 0.5)
@@ -273,12 +283,47 @@ class FrameWorkTests(unittest.TestCase):
                         assert abs(call.args[0].bl.y + 0.6) < 1e-10
             normal.reset_mock()
             active.reset_mock()
+            project.assert_called_once()
+            # Opacity, release and animation change without moving the strip.
+            stage.props.note_alpha = 0.5
+            for kind in (
+                render.ConnectorKind.ACTIVE_NORMAL,
+                render.ConnectorKind.ACTIVE_CRITICAL,
+                render.ConnectorKind.DAMAGE,
+            ):
+                style.base_kind = kind
+                draw_strip(state=ConnectorVisualState.INACTIVE)
+                assert normal.call_args.kwargs["a"] == 0.15
+                draw_strip(state=ConnectorVisualState.ACTIVE)
+                assert active.call_args.kwargs["a"] == 0.3
+            project.assert_called_once()
+            stage.props.pivot_lane += 0.5
+            draw_strip()
+            assert project.call_count == 2
+            draw_strip(0.7, 0.2)
+            assert project.call_count == 3
+            normal.reset_mock()
+            active.reset_mock()
+            stage.projection_revision += 1
             stage.visual_screen_transform.a02 = 3
-            render.draw_stage_guide(style, head, 0.7, 0.2)
-            stage.visual_screen_transform.a02 = 0
-            render.draw_stage_guide(style, head, 1.2, 1.5)
+            draw_strip(0.7, 0.2)
+            draw_strip(1.2, 1.5)
             normal.assert_not_called()
             active.assert_not_called()
+            # Removing the stage transform must discard both translation and depth.
+            stage.props.has_transform = lambda: False
+            draw_strip(0.7, 0.2)
+            assert normal.call_args.kwargs["z"] == (1, 2, -1, 4)
+            assert project.call_count == 5
+            DynamicLayout.revision += 1
+            draw_strip(0.7, 0.2)
+            assert project.call_count == 6
+            with patch.object(render, "Options", SimpleNamespace(connector_animation=True, disable_fake_notes=True)):
+                normal.reset_mock()
+                style.base_kind = render.ConnectorKind.FAKE_ACTIVE_CRITICAL
+                draw_strip(state=ConnectorVisualState.INACTIVE)
+                active.assert_not_called()
+                normal.assert_not_called()
 
     def test_stage_guide_requires_a_single_uniform_unattached_segment(self):
         no_ref = SimpleNamespace(index=0)
@@ -308,11 +353,11 @@ class FrameWorkTests(unittest.TestCase):
             segment_alpha=0.5,
         )
         tail = SimpleNamespace(target_time=2, rel_lane=0, size=1, segment_alpha=0.5)
-        assert render.is_stage_guide(bar, head, tail)
+        assert render.is_stage_strip(bar, head, tail)
         head.active_head_ref = ref
-        assert render.is_stage_guide(bar, head, tail)
+        assert render.is_stage_strip(bar, head, tail)
         with patch.object(head, "active_head_ref", other):
-            assert not render.is_stage_guide(bar, head, tail)
+            assert not render.is_stage_strip(bar, head, tail)
         for obj, field, value in (
             (bar, "shared_stage_transform", False),
             (bar, "ease_type", EaseType.IN_QUAD),
@@ -325,7 +370,24 @@ class FrameWorkTests(unittest.TestCase):
             (tail, "segment_alpha", 1),
         ):
             with patch.object(obj, field, value):
-                assert not render.is_stage_guide(bar, head, tail)
+                assert not render.is_stage_strip(bar, head, tail)
+
+        bar.segment_head = head
+        bar.active_head_ref = ref
+        head.segment_through_judge_line = False
+        tail.segment_alpha = 0
+        for kind in (
+            render.ConnectorKind.ACTIVE_NORMAL,
+            render.ConnectorKind.ACTIVE_CRITICAL,
+            render.ConnectorKind.DAMAGE,
+            render.ConnectorKind.FAKE_ACTIVE_NORMAL,
+            render.ConnectorKind.FAKE_ACTIVE_CRITICAL,
+            render.ConnectorKind.FAKE_DAMAGE,
+        ):
+            bar.render_info.base_kind = kind
+            assert render.is_stage_strip(bar, head, tail)
+            with patch.object(head, "segment_presentation", SegmentPresentation.FULL_SCREEN):
+                assert not render.is_stage_strip(bar, head, tail)
 
     def test_shared_progress_respects_reverse_freeze_and_event_boundaries(self):
         group: Any = SimpleNamespace(index=1)
@@ -691,6 +753,8 @@ class FrameWorkTests(unittest.TestCase):
             draw_fake_damage_head=Mock(),
             static_slide=False,
             simple_guide=False,
+            stage_strip=False,
+            paired_progress=False,
             render_info=SimpleNamespace(alpha=1),
             head=endpoint,
             tail=endpoint,
@@ -705,7 +769,7 @@ class FrameWorkTests(unittest.TestCase):
         with (
             patch.object(connector, "time", return_value=0),
             patch.object(connector, "offset_adjusted_time", return_value=0),
-            patch.object(connector, "note_visual_progress", side_effect=[-1, -0.1]),
+            patch.object(connector_render, "note_visual_progress", side_effect=[-1, -0.1]),
         ):
             connector.Connector.update_parallel(obj)
         obj.draw_hitbox.assert_called_once()
@@ -716,7 +780,7 @@ class FrameWorkTests(unittest.TestCase):
         with (
             patch.object(connector, "time", return_value=0),
             patch.object(connector, "offset_adjusted_time", return_value=0),
-            patch.object(connector, "note_visual_progress", return_value=0.5),
+            patch.object(connector_render, "note_visual_progress", return_value=0.5),
         ):
             connector.Connector.update_parallel(obj)
         assert obj.draw_fake_damage_head.call_count == 2
