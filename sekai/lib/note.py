@@ -40,9 +40,10 @@ from sekai.lib.connector import (
     DamageConnectorKind,
     get_active_connector_z_offset,
     get_connector_base_kind,
+    get_connector_fractions,
     get_connector_style,
 )
-from sekai.lib.ease import safe_unlerp_clamped
+from sekai.lib.ease import EaseType, safe_unlerp_clamped
 from sekai.lib.effect import EMPTY_EFFECT, SFX_DISTANCE, Effects, first_available_effect
 from sekai.lib.layer import (
     LAYER_NOTE_ARROW,
@@ -57,14 +58,23 @@ from sekai.lib.layer import (
 from sekai.lib.layout import (
     IDENTITY_STAGE_SCREEN_TRANSFORM,
     NOTE_REFERENCE_LANES,
+    ElevationProjectionPreparation,
     FlickDirection,
     Hitbox,
+    LayoutTransform,
+    NoteElevationPreparation,
     NoteStageParams,
     StageScreenTransform,
+    StageTransform,
     approach,
+    blend_stage_transform,
+    blend_stage_transform_over_elevation,
+    compute_hitbox,
+    compute_stage_transform_at_elevation,
     current_layout_transform,
     get_alpha,
     hidden_amount,
+    identity_stage_transform,
     iter_slot_lanes,
     layout_circular_effect,
     layout_flick_arrow,
@@ -110,6 +120,15 @@ from sekai.lib.slot_effect import (
     SLOT_GLOW_EFFECT_DURATION,
     draw_slot_effect,
     draw_slot_glow_effect,
+)
+from sekai.lib.stage import (
+    FrameInputGeometryContext,
+    InputGeometry,
+    InputGeometryContext,
+    StageProps,
+    interpolate_visual_masks,
+    masked_note_extents_by_limits,
+    update_stage_mask_props,
 )
 
 
@@ -376,6 +395,212 @@ def get_attach_params(
     lane = lerp(head_lane, tail_lane, eased_frac)
     size = max(0.0, lerp(head_size, tail_size, eased_frac))
     return lane, size
+
+
+def _basic_stage_bounds_at(note: Any, t: float) -> Interval:
+    bounds = Interval(-6, 6)
+    if note.stage_ref.index > 0:
+        props = +StageProps
+        update_stage_mask_props(props, note.stage_ref.get().first_mask_change_ref, t)
+        bounds @= Interval(props.lane - props.width, props.lane + props.width)
+    return bounds
+
+
+def note_aura_pool_limit(note: Any, t: float | None = None) -> int:
+    if not note.is_attached and note.stage_ref.index <= 0:
+        return 12
+    # Only the mask track affects bounds. Sample at effect time, including at step boundaries.
+    sample_time = time() if t is None else t
+    if note.is_attached:
+        head = _basic_stage_bounds_at(note.attach_head_ref.get(), sample_time)
+        tail = _basic_stage_bounds_at(note.attach_tail_ref.get(), sample_time)
+        left = lerp(head.start, tail.start, note.attach_eased_frac)
+        right = lerp(head.end, tail.end, note.attach_eased_frac)
+    else:
+        bounds = _basic_stage_bounds_at(note, sample_time)
+        left = bounds.start
+        right = bounds.end
+    return max(12, min(254, ceil(right - left)))
+
+
+def basic_input_geometry(note: Any, context: InputGeometryContext | FrameInputGeometryContext) -> InputGeometry:
+    result = +InputGeometry
+    if note.stage_ref.index > 0:
+        result @= context.stage_geometry(note.stage_ref.get())
+        result.lane += note.rel_lane
+    else:
+        result.lane = note.lane
+        result.stage_bounds = Interval(-6, 6)
+        result.transform @= identity_stage_transform()
+    if note.elevation != 0.0:
+        result.params.elevation += note.elevation
+        result.transform @= compute_stage_transform_at_elevation(context.layout, result.params, result.params.elevation)
+    return result
+
+
+def note_input_geometry(
+    note: Any, context: InputGeometryContext | FrameInputGeometryContext, stage: NoteStageParams | None = None
+) -> InputGeometry:
+    result = +InputGeometry
+    if note.is_attached:
+        head = note.attach_head_ref.get()
+        tail = note.attach_tail_ref.get()
+        head_geometry = basic_input_geometry(head, context)
+        tail_geometry = basic_input_geometry(tail, context)
+        result.lane = lerp(head_geometry.lane, tail_geometry.lane, note.attach_eased_frac)
+        result.stage_bounds.start = lerp(
+            head_geometry.stage_bounds.start, tail_geometry.stage_bounds.start, note.attach_eased_frac
+        )
+        result.stage_bounds.end = lerp(
+            head_geometry.stage_bounds.end, tail_geometry.stage_bounds.end, note.attach_eased_frac
+        )
+        result.mask @= interpolate_visual_masks(head_geometry.mask, tail_geometry.mask, note.attach_eased_frac)
+        result.y_offset = lerp(
+            head_geometry.y_offset,
+            tail_geometry.y_offset,
+            note.head_ease_frac,
+        )
+        if stage is not None:
+            stage.head @= head_geometry.params
+            stage.tail @= tail_geometry.params
+        if head.beat == tail.beat:
+            result.transform @= blend_stage_transform_over_elevation(
+                context.layout, head_geometry.params, tail_geometry.params, note.attach_eased_frac, note.head_ease_frac
+            )
+        else:
+            result.transform @= blend_stage_transform(
+                head_geometry.transform,
+                tail_geometry.transform,
+                note.attach_eased_frac,
+            )
+    else:
+        result @= basic_input_geometry(note, context)
+        if stage is not None:
+            stage.head @= result.params
+    return result
+
+
+def prepare_note_elevation(
+    note: Any,
+    camera: LayoutTransform,
+    shared: ElevationProjectionPreparation,
+    result: NoteElevationPreparation,
+    stage: NoteStageParams | None = None,
+):
+    result.attached = note.is_attached
+    if note.is_attached:
+        head = note.attach_head_ref.get()
+        tail = note.attach_tail_ref.get()
+        head_params = head._basic_transform_params() if stage is None else stage.head
+        tail_params = tail._basic_transform_params() if stage is None else stage.tail
+        result.head.prepare(camera, head_params, shared)
+        result.tail.prepare(camera, tail_params, shared)
+        result.time_parent = head.beat != tail.beat
+        result.frac = note.attach_eased_frac
+        result.head_elevation = head_params.elevation
+        result.tail_elevation = tail_params.elevation
+        elevation_frac = note.attach_eased_frac if result.time_parent else note.head_ease_frac
+        result.effective_elevation = lerp(head_params.elevation, tail_params.elevation, elevation_frac)
+    else:
+        params = note._basic_transform_params() if stage is None else stage.head
+        result.head.prepare(camera, params, shared)
+        result.effective_elevation = params.elevation
+
+
+def compute_note_hitbox(note: Any) -> Hitbox:
+    context = InputGeometryContext.at(note.target_time)
+    geometry = note_input_geometry(note, context)
+    mask = geometry.mask
+    lane, size = masked_note_extents_by_limits(geometry.lane, note.size, mask.left, mask.right, mask.enabled)
+    return compute_hitbox(
+        context.layout,
+        lane,
+        size,
+        get_leniency(note.kind),
+        geometry.y_offset,
+        stage_transform=geometry.transform.to_screen_transform(),
+        stage_bounds=geometry.stage_bounds,
+        height_limit=hitbox_height_limit(note.kind, note.direction),
+    )
+
+
+def slide_input_bounds(
+    ease_type: EaseType,
+    head: Any,
+    tail: Any,
+    context: InputGeometryContext | FrameInputGeometryContext,
+    leniency: float,
+) -> Quad:
+    t = context.time
+    head_ease_frac = head.head_ease_frac
+    tail_ease_frac = tail.tail_ease_frac
+    if head.beat == tail.beat and (head.has_time_attachment or tail.has_time_attachment):
+        head_ease_frac = 0.0
+        tail_ease_frac = 1.0
+    input_frac, input_interp_frac = get_connector_fractions(
+        ease_type,
+        head.target_time,
+        head_ease_frac,
+        tail.target_time,
+        tail_ease_frac,
+        t,
+    )
+    head_stage = +NoteStageParams
+    tail_stage = +NoteStageParams
+    head_geometry = note_input_geometry(head, context, head_stage)
+    tail_geometry = note_input_geometry(tail, context, tail_stage)
+    input_lane = lerp(head_geometry.lane, tail_geometry.lane, input_interp_frac)
+    input_size = lerp(head.size, tail.size, input_interp_frac)
+    input_mask = interpolate_visual_masks(
+        head_geometry.mask,
+        tail_geometry.mask,
+        input_interp_frac,
+    )
+    input_lane, input_size = masked_note_extents_by_limits(
+        input_lane,
+        input_size,
+        input_mask.left,
+        input_mask.right,
+        input_mask.enabled,
+    )
+    input_y_offset = lerp(
+        head_geometry.y_offset,
+        tail_geometry.y_offset,
+        input_frac,
+    )
+    input_transform = +StageTransform
+    if head.beat == tail.beat:
+        # Reuse the connector projection, sampling each endpoint at the hitbox time.
+        projection = +ElevationProjectionPreparation
+        projection.prepare(context.layout)
+        start = +NoteElevationPreparation
+        end = +NoteElevationPreparation
+        prepare_note_elevation(head, context.layout, projection, start, head_stage)
+        prepare_note_elevation(tail, context.layout, projection, end, tail_stage)
+        elevation = lerp(start.effective_elevation, end.effective_elevation, input_frac)
+        input_transform @= blend_stage_transform(
+            start.at(projection, elevation),
+            end.at(projection, elevation),
+            input_interp_frac,
+        )
+    else:
+        input_transform @= blend_stage_transform(
+            head_geometry.transform,
+            tail_geometry.transform,
+            input_interp_frac,
+        )
+    return compute_hitbox(
+        context.layout,
+        input_lane,
+        input_size,
+        leniency,
+        input_y_offset,
+        stage_transform=input_transform.to_screen_transform(),
+        stage_bounds=Interval(
+            lerp(head_geometry.stage_bounds.start, tail_geometry.stage_bounds.start, input_interp_frac),
+            lerp(head_geometry.stage_bounds.end, tail_geometry.stage_bounds.end, input_interp_frac),
+        ),
+    ).bounds
 
 
 def get_note_screen_transform(note: Any) -> StageScreenTransform:

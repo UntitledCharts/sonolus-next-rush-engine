@@ -65,15 +65,18 @@ def note_progress(note: Any, first: TrajectoryCache, second: TrajectoryCache, no
         return _basic_progress(note, first, now)
     head = note.attach_head_ref.get()
     tail = note.attach_tail_ref.get()
-    if head.beat == tail.beat:
-        # Follow elevation before judgment, then clamp to the judge line.
-        if now >= head.target_time:
+    same_beat = head.beat == tail.beat
+    if now >= head.target_time:
+        if same_beat:
             return 1.0
-        return lerp(_basic_progress(head, first, now), _basic_progress(tail, second, now), note.head_ease_frac)
-    head_progress = _basic_progress(head, first, now) if now < head.target_time else 1.0
-    tail_progress = _basic_progress(tail, second, now)
-    head_frac = 0.0 if now < head.target_time else safe_unlerp_clamped(head.target_time, tail.target_time, now)
-    return lerp(head_progress, tail_progress, safe_unlerp_clamped(head_frac, 1.0, note.head_ease_frac))
+        head_progress = 1.0
+        head_frac = safe_unlerp_clamped(head.target_time, tail.target_time, now)
+    else:
+        head_progress = _basic_progress(head, first, now)
+        head_frac = 0.0
+    # Elevation attachments retain their authored fraction until the judge line.
+    frac = note.head_ease_frac if same_beat else safe_unlerp_clamped(head_frac, 1.0, note.head_ease_frac)
+    return lerp(head_progress, _basic_progress(tail, second, now), frac)
 
 
 class FrameProgress(Record):

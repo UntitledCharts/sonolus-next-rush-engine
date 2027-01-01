@@ -1,13 +1,16 @@
 """Compare frame-cached Watch geometry with event queries at jumps and rewinds."""
 
 import unittest
+from math import ceil
 from types import SimpleNamespace
 from typing import Any, ClassVar
 from unittest.mock import patch
 
+from sonolus.script.debug import simulation_context
 from sonolus.script.interval import Interval
 
 from sekai.lib import layout
+from sekai.lib import note as note_lib
 from sekai.lib import stage as stage_lib
 from sekai.lib.ease import EaseType
 from sekai.lib.level_config import EngineRevision
@@ -141,6 +144,7 @@ class WatchStageCacheTests(unittest.TestCase):
             )
         )
         self.enterContext(patch.object(stage_lib.runtime, "time", side_effect=lambda: self.now))
+        self.enterContext(patch.object(note_lib, "time", side_effect=lambda: self.now))
         self.enterContext(patch.object(watch_note, "time", side_effect=lambda: self.now))
         self.enterContext(patch("sekai.watch.dynamic_stage.time", side_effect=lambda: self.now))
         self.enterContext(patch.object(stage_lib, "get_archetype_by_name", return_value=SimpleNamespace))
@@ -204,6 +208,91 @@ class WatchStageCacheTests(unittest.TestCase):
                     WatchDynamicStage.update_sequential(tail_stage)
                     WatchDynamicStage.update_sequential(masked_tail_stage)
                     self.check_frame(notes)
+
+    def test_aura_budget_matches_stage_bounds_at_steps_and_rewinds(self):
+        head_stage = make_stage(1, EaseType.LINEAR)
+        tail_stage = make_stage(2, EaseType.LINEAR, masking=False)
+        for stage, widths in ((head_stage, (6, 12, 30, 3)), (tail_stage, (25, 175, 6, 15))):
+            ref = stage.first_mask_change_ref
+            for width in widths:
+                ref.get().size = width
+                ref = ref.get().next_ref
+        head = note_view(head_stage)
+        tail = note_view(tail_stage)
+        attached = note_view()
+        attached.is_attached = True
+        attached.attach_head_ref = SimpleNamespace(get=lambda: head)
+        attached.attach_tail_ref = SimpleNamespace(get=lambda: tail)
+        attached.attach_eased_frac = 0.75
+        for self.now in (0, 1.25, 4, 4.00001, 8, 3, 0):
+            a = stage_lib.get_stage_input_props(head_stage, self.now)
+            b = stage_lib.get_stage_input_props(tail_stage, self.now)
+            expected = ceil(2 * (0.25 * a.width + 0.75 * b.width))
+            assert attached.aura_pool_limit() == min(254, max(12, expected))
+            assert tail.aura_pool_limit(self.now) == min(254, max(12, ceil(2 * b.width)))
+
+    def test_watch_hitbox_reuses_endpoint_projection_at_requested_time(self):
+        camera = stage_lib.current_layout_transform()
+        shared = +layout.ElevationProjectionPreparation
+        shared.prepare(camera)
+        head = note_view(make_stage(1, EaseType.LINEAR))
+        tail = note_view(make_stage(2, EaseType.LINEAR))
+        head.elevation, tail.elevation = 0.5, 2.5
+        head.beat = 1
+        attached = note_view()
+        attached.is_attached = True
+        attached.attach_head_ref = SimpleNamespace(get=lambda: head)
+        attached.attach_tail_ref = SimpleNamespace(get=lambda: tail)
+        attached.attach_frac = 0.25
+        attached.attach_eased_frac = 0.625
+        for parent_beat in (1, 2):
+            tail.beat = parent_beat
+            for t in (1, 4, 4.001, 2):
+                params = +layout.NoteElevationPreparation
+                context = +stage_lib.InputGeometryContext
+                context.time = t
+                context.layout @= camera
+                stage = +layout.NoteStageParams
+                note_lib.note_input_geometry(attached, context, stage)
+                note_lib.prepare_note_elevation(attached, camera, shared, params, stage)
+                first = stage_lib.get_stage_props(head.stage_ref.get(), t).transform_params(head.elevation)
+                last = stage_lib.get_stage_props(tail.stage_ref.get(), t).transform_params(tail.elevation)
+                frac = attached.attach_eased_frac
+                elevation_frac = attached.attach_frac if parent_beat == 1 else frac
+                height = first.elevation + (last.elevation - first.elevation) * elevation_frac
+                assert params.effective_elevation == height
+                for target in (0, 1.5, 4):
+                    a = target if parent_beat == 1 else first.elevation + (target - height)
+                    b = target if parent_beat == 1 else last.elevation + (target - height)
+                    expected = layout.blend_stage_transform(
+                        layout.compute_stage_transform_at_elevation(camera, first, a),
+                        layout.compute_stage_transform_at_elevation(camera, last, b),
+                        frac,
+                    )
+                    assert params.at(shared, target) == expected
+
+    def test_frame_input_cache_respects_time_frame_collisions_and_note_offsets(self):
+        first = make_stage(1, EaseType.LINEAR)
+        collision = make_stage(9, EaseType.LINEAR)
+        note = note_view(first, lane=0.25)
+        note.elevation = 2
+        camera = stage_lib.current_layout_transform()
+        with (
+            simulation_context(),
+            patch.object(stage_lib, "camera_layout_transform_at_time", return_value=camera) as sample_layout,
+            patch.object(stage_lib, "get_stage_input_props", wraps=stage_lib.get_stage_input_props) as sample_stage,
+        ):
+            for frame, t in ((1, 4.01), (1, 4), (2, 4), (3, 2)):
+                context = stage_lib.FrameInputGeometryContext.at(t, frame)
+                first_sample = note_lib.basic_input_geometry(note, context)
+                repeated = stage_lib.FrameInputGeometryContext.at(t, frame)
+                assert note_lib.basic_input_geometry(note, repeated) == first_sample
+                assert first_sample.params.elevation == 2
+                assert context.stage_geometry(first).params.elevation == 0
+                context.stage_geometry(collision)
+                assert note_lib.basic_input_geometry(note, context) == first_sample
+            assert sample_layout.call_count == 4
+            assert sample_stage.call_count == 12
 
     def test_arbitrary_time_queries_keep_left_limit_at_event_boundaries(self):
         stage = make_stage(1, EaseType.LINEAR)

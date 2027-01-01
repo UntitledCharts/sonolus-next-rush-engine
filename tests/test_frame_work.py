@@ -647,6 +647,31 @@ class FrameWorkTests(unittest.TestCase):
                 assert note.timescale_group.index == expected
                 locate.assert_called_once_with(note.timescale_group, 2)
 
+    def test_attachment_progress_at_judgment_and_on_rewind(self):
+        head = SimpleNamespace(beat=1, target_time=2)
+        tail = SimpleNamespace(beat=2, target_time=4)
+        note = SimpleNamespace(
+            is_attached=True,
+            attach_head_ref=SimpleNamespace(get=lambda: head),
+            attach_tail_ref=SimpleNamespace(get=lambda: tail),
+            head_ease_frac=0.75,
+        )
+        first, second = +TrajectoryCache, +TrajectoryCache
+        with patch.object(
+            timescale_consumer, "_basic_progress", side_effect=lambda n, cache, now: 0.5 if n is head else 0.25
+        ) as sample:
+            for now, expected, calls in ((1, 0.3125, 2), (2, 0.4375, 1), (3, 0.625, 1), (1, 0.3125, 2)):
+                sample.reset_mock()
+                assert timescale_consumer.note_progress(note, first, second, now) == expected
+                assert sample.call_count == calls
+            tail.beat = head.beat
+            tail.target_time = head.target_time
+            for now in (2, 3):
+                sample.reset_mock()
+                assert timescale_consumer.note_progress(note, first, second, now) == 1
+                sample.assert_not_called()
+            assert timescale_consumer.note_progress(note, first, second, 1) == 0.3125
+
     def test_shared_progress_handles_zero_rewind_and_missing_owner(self):
         note = SimpleNamespace(
             timescale_group=SimpleNamespace(index=1),

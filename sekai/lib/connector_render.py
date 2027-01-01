@@ -23,6 +23,7 @@ from sekai.lib.layout import (
     blend_stage_transform,
     current_layout_transform,
 )
+from sekai.lib.note import prepare_note_elevation
 from sekai.lib.stage import VisualMask
 from sekai.lib.timescale import shared_connector_progress
 from sekai.lib.timescale_consumer import note_visual_progress
@@ -206,8 +207,8 @@ def draw_visible_connector(
         if not elevation_preparation.ready:
             camera = current_layout_transform()
             elevation_preparation.projection.prepare(camera)
-            head.prepare_elevation_transform(camera, elevation_preparation.projection, elevation_preparation.head)
-            tail.prepare_elevation_transform(camera, elevation_preparation.projection, elevation_preparation.tail)
+            prepare_note_elevation(head, camera, elevation_preparation.projection, elevation_preparation.head)
+            prepare_note_elevation(tail, camera, elevation_preparation.projection, elevation_preparation.tail)
             elevation_preparation.ready = True
         return elevation_preparation.at(interp_frac, elevation_frac)
 

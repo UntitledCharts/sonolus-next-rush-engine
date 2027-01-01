@@ -188,13 +188,6 @@ class MaskedEffectTests(unittest.TestCase):
             patch.object(watch_note, "resolve_judge_line_style", return_value=0),
             patch.object(layout, "Layout", SimpleNamespace(field_h=1, approach_start=0)),
             patch.object(layout, "Options", SimpleNamespace(alternative_approach_curve=False)),
-            patch.object(
-                watch_note,
-                "camera_layout_transform_at_time",
-                return_value=layout.LayoutTransform(
-                    t=0, w_scale=0.1, h_scale=-0.5, x_translate=0, rotate=0, stage_tilt=1, size_zoom=1
-                ),
-            ),
             patch.object(watch_note, "schedule_note_slot_effects") as schedule,
         ):
             watch_note.WatchBaseNote.schedule_slot_effects_at(cast(watch_note.WatchBaseNote, fake), 4)
@@ -402,17 +395,16 @@ if __name__ == "__main__":
 
 class DynamicAuraBudgetTests(unittest.TestCase):
     def test_static_dynamic_and_attached_stage_widths_in_both_modes(self):
-        for module, cls in ((play_note, play_note.BaseNote), (watch_note, watch_note.WatchBaseNote)):
-            with simulation_context(), patch.object(module.InputGeometryContext, "at", return_value=None):
+        with simulation_context():
+            for cls in (play_note.BaseNote, watch_note.WatchBaseNote):
                 fixed = SimpleNamespace(is_attached=False, stage_ref=SimpleNamespace(index=0))
                 assert cls.aura_pool_limit.__get__(fixed)(0) == 12
                 for attached in (False, True):
-                    for width, expected in ((6, 12), (12, 12), (24, 24), (24.5, 25)):
-                        fake = SimpleNamespace(
-                            is_attached=attached,
-                            stage_ref=SimpleNamespace(index=1),
-                            input_geometry=lambda context, width=width: SimpleNamespace(
-                                stage_bounds=Interval(-width / 2, width / 2)
-                            ),
-                        )
-                        assert cls.aura_pool_limit.__get__(fake)(0) == expected
+                    fake = SimpleNamespace(
+                        is_attached=attached, stage_ref=SimpleNamespace(index=1), attach_eased_frac=0.5
+                    )
+                    fake.attach_head_ref = fake.attach_tail_ref = SimpleNamespace(get=lambda fake=fake: fake)
+                    for width, expected in ((6, 12), (12, 12), (24, 24), (24.5, 25), (300, 254)):
+                        bounds = Interval(-width / 2, width / 2)
+                        with patch.object(note_lib, "_basic_stage_bounds_at", return_value=bounds):
+                            assert cls.aura_pool_limit.__get__(fake)(0) == expected

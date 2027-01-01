@@ -15,8 +15,9 @@ from sekai.level_utils import LevelNote, build_level
 from sekai.lib import layer, layout
 from sekai.lib.ease import EaseType
 from sekai.lib.level_config import EngineRevision
-from sekai.lib.note import NoteKind
+from sekai.lib.note import NoteKind, basic_input_geometry
 from sekai.lib.options import StageCoverNoteSpeedCompensation
+from sekai.lib.stage import InputGeometryContext
 from sekai.play import note as play_note
 from sekai.watch import note as watch_note
 
@@ -124,14 +125,11 @@ class ElevationCompatibilityTests(unittest.TestCase):
         for module, cls in ((play_note, play_note.BaseNote), (watch_note, watch_note.WatchBaseNote)):
             with self.subTest(mode=module.__name__):
                 fake = SimpleNamespace(stage_ref=SimpleNamespace(index=0), lane=0, elevation=2)
-                fake._basic_stage_transform_at = cls._basic_stage_transform_at.__get__(fake)
-                with (
-                    patch.object(module, "camera_layout_transform_at_time", return_value=self.camera),
-                    patch.object(module, "current_layout_transform", return_value=self.camera),
-                ):
-                    context = +module.InputGeometryContext
+                with patch.object(module, "current_layout_transform", return_value=self.camera):
+                    context = +InputGeometryContext
                     context.time = 1
-                    geometry = cls._basic_input_geometry.__get__(fake)(context)
+                    context.layout @= self.camera
+                    geometry = basic_input_geometry(fake, context)
                     visual = cls._basic_visual_stage_transform.__get__(fake)()
                 for transform in (geometry.transform, visual):
                     target = transform.to_screen_transform().apply(Vec2(0, -0.5))

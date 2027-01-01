@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from math import ceil, inf
+from math import inf
 from typing import cast
 
 from sonolus.script.archetype import (
@@ -13,7 +13,7 @@ from sonolus.script.archetype import (
     shared_memory,
 )
 from sonolus.script.bucket import Judgment
-from sonolus.script.interval import Interval, lerp
+from sonolus.script.interval import lerp
 from sonolus.script.quad import Quad
 from sonolus.script.runtime import is_replay, is_skip, time
 from sonolus.script.timing import beat_to_time
@@ -26,34 +26,26 @@ from sekai.lib.connector import (
     ConnectorKind,
     ConnectorLayer,
     SegmentPresentation,
-    get_connector_fractions,
 )
 from sekai.lib.ease import EaseType, ease
 from sekai.lib.layout import (
     IDENTITY_STAGE_SCREEN_TRANSFORM,
     DynamicLayout,
-    ElevationProjectionPreparation,
     FlickDirection,
     Hitbox,
-    LayoutTransform,
-    NoteElevationPreparation,
     NoteStageParams,
     StageTransform,
     StageTransformParams,
     blend_stage_transform,
-    blend_stage_transform_at_elevation,
     blend_stage_transform_over_elevation,
-    camera_layout_transform_at_time,
-    compute_hitbox,
-    compute_hitbox_at_time,
     compute_stage_transform,
-    compute_stage_transform_at_elevation,
     current_layout_transform,
     identity_stage_transform,
 )
 from sekai.lib.note import (
     NoteEffectKind,
     NoteKind,
+    compute_note_hitbox,
     damage_tick_input_start_beat,
     draw_hitbox_overlay,
     draw_note,
@@ -69,15 +61,16 @@ from sekai.lib.note import (
     has_note_particles,
     hitbox_draw_alpha,
     hitbox_draw_start,
-    hitbox_height_limit,
     is_avoided_damage,
     is_head,
     iter_note_particle_pages,
     map_note_kind,
     mirror_flick_direction,
+    note_aura_pool_limit,
     schedule_note_auto_sfx,
     schedule_note_sfx,
     schedule_note_slot_effects,
+    slide_input_bounds,
 )
 from sekai.lib.note_style import NoteStyle
 from sekai.lib.options import Options
@@ -89,10 +82,10 @@ from sekai.lib.particle_manager import (
 from sekai.lib.skin import NoteSpriteSet
 from sekai.lib.stage import (
     DivisionParity,
-    InputGeometry,
     InputGeometryContext,
     JudgeLineStyle,
     VisualMask,
+    get_stage_input_props,
     get_stage_pivot_lane,
     get_stage_props,
     get_stage_y_offset,
@@ -265,31 +258,24 @@ class WatchBaseNote(WatchArchetype):
             start_time = min(start_time, input_start)
             if Options.show_hitboxes:
                 start_time = min(start_time, hitbox_draw_start(self.kind, input_start, self.target_time))
-            hitbox_lane, hitbox_size = self.visual_extents_at(self.target_time)
-            self.hitbox @= compute_hitbox_at_time(
-                hitbox_lane,
-                hitbox_size,
-                get_leniency(self.kind),
-                self.target_time,
-                self.y_offset_at(self.target_time),
-                stage_transform=self.stage_transform_at(self.target_time).to_screen_transform(),
-                stage_bounds=self.input_geometry(InputGeometryContext.at(self.target_time)).stage_bounds,
-                height_limit=hitbox_height_limit(self.kind, self.direction),
-            )
+                self.hitbox @= compute_note_hitbox(self)
 
         if is_replay():
-            if self.played_hit_effects:
-                if Options.auto_sfx:
-                    schedule_note_auto_sfx(self.effect_kind, self.target_time)
-                else:
-                    schedule_note_sfx(self.effect_kind, self.judgment, self.end_time)
-                self.schedule_slot_effects_at(self.end_time)
-            self.result.bucket_value = self.accuracy * 1000
+            schedule_effects = self.played_hit_effects
+            effect_time = self.end_time
         else:
             self.judgment = Judgment.PERFECT
-            if self.is_scored:
-                schedule_note_sfx(self.effect_kind, Judgment.PERFECT, self.target_time)
-                self.schedule_slot_effects_at(self.target_time)
+            schedule_effects = self.is_scored
+            effect_time = self.target_time
+
+        if schedule_effects:
+            if is_replay() and Options.auto_sfx:
+                schedule_note_auto_sfx(self.effect_kind, self.target_time)
+            else:
+                schedule_note_sfx(self.effect_kind, self.judgment, effect_time)
+            self.schedule_slot_effects_at(effect_time)
+        if is_replay():
+            self.result.bucket_value = self.accuracy * 1000
 
         self.result.target_time = self.target_time
 
@@ -351,24 +337,18 @@ class WatchBaseNote(WatchArchetype):
             y_offset = props.y_offset
             half_offset = props.division.start.parity == DivisionParity.ODD and props.division.start.size % 2 == 1
             single_line = resolve_judge_line_style(props.judge_line_style) == JudgeLineStyle.SINGLE_LINE
-            if self.is_attached:
-                visual_lane = self.visual_lane_at(t)
-                stage @= self.stage_params(t)
-            else:
-                visual_lane = props.pivot_lane + self.rel_lane
-                stage.head @= props.transform_params(self.elevation)
-            render_size = self.size
-            if not self.is_attached:
-                visual_lane, render_size = masked_note_extents(visual_lane, self.size, props)
+            visual_lane, render_size = masked_note_extents(props.pivot_lane + self.rel_lane, self.size, props)
+            stage.head @= props.transform_params(self.elevation)
         else:
             pivot_lane = 0.0
             y_offset = 0.0
             half_offset = False
             single_line = False
-            visual_lane = self.visual_lane_at(t)
+            visual_lane = self.lane
             render_size = self.size
-            stage @= self.stage_params(t)
+            stage.head.elevation = self.elevation
         if self.is_attached:
+            stage @= self.stage_params(t)
             visual_lane, render_size = self.visual_extents_at(t)
             y_offset = self.y_offset_at(t)
         schedule_note_slot_effects(
@@ -543,51 +523,6 @@ class WatchBaseNote(WatchArchetype):
             aura_limit=self.aura_pool_limit(),
         )
 
-    def _basic_input_geometry(self, context: InputGeometryContext) -> InputGeometry:
-        result = +InputGeometry
-        if self.stage_ref.index > 0:
-            result @= context.stage_geometry(self.stage_ref.get())
-            result.lane += self.rel_lane
-        else:
-            result.lane = self.lane
-            result.stage_bounds = Interval(-6, 6)
-            result.transform @= identity_stage_transform()
-        if self.elevation != 0.0:
-            result.transform @= self._basic_stage_transform_at(context.time)
-        return result
-
-    def input_geometry(self, context: InputGeometryContext) -> InputGeometry:
-        result = +InputGeometry
-        if self.is_attached:
-            head = self.attach_head_ref.get()
-            tail = self.attach_tail_ref.get()
-            head_geometry = head._basic_input_geometry(context)
-            tail_geometry = tail._basic_input_geometry(context)
-            result.lane = lerp(head_geometry.lane, tail_geometry.lane, self.attach_eased_frac)
-            result.stage_bounds.start = lerp(
-                head_geometry.stage_bounds.start, tail_geometry.stage_bounds.start, self.attach_eased_frac
-            )
-            result.stage_bounds.end = lerp(
-                head_geometry.stage_bounds.end, tail_geometry.stage_bounds.end, self.attach_eased_frac
-            )
-            result.mask @= interpolate_visual_masks(head_geometry.mask, tail_geometry.mask, self.attach_eased_frac)
-            result.y_offset = lerp(
-                head_geometry.y_offset,
-                tail_geometry.y_offset,
-                self.head_ease_frac,
-            )
-            if head.beat == tail.beat:
-                result.transform @= self.same_beat_attachment_transform(context.time)
-            else:
-                result.transform @= blend_stage_transform(
-                    head_geometry.transform,
-                    tail_geometry.transform,
-                    self.attach_eased_frac,
-                )
-        else:
-            result @= self._basic_input_geometry(context)
-        return result
-
     def _basic_visual_lane_at(self, t: float, right_limit: bool = False) -> float:
         if self.stage_ref.index <= 0:
             return self.lane
@@ -643,7 +578,7 @@ class WatchBaseNote(WatchArchetype):
         result = +StageTransformParams
         result.elevation = self.elevation
         if self.stage_ref.index > 0:
-            props = +self.stage_ref.get().props if t is None else get_stage_props(self.stage_ref.get(), t).shared()
+            props = +self.stage_ref.get().props if t is None else get_stage_input_props(self.stage_ref.get(), t)
             result.stage_rotate = props.rotate
             result.x_lane_translate = props.x_lane_translate
             result.y_lane_translate = props.y_lane_translate
@@ -657,67 +592,13 @@ class WatchBaseNote(WatchArchetype):
             result.rotation_center_y_offset = props.rotation_center_y_offset
         return result
 
-    def effective_elevation(self, t: float | None = None) -> float:
-        if self.is_attached:
-            head = self.attach_head_ref.get()
-            tail = self.attach_tail_ref.get()
-            frac = self.head_ease_frac if head.beat == tail.beat else self.attach_eased_frac
-            return lerp(head._basic_transform_params(t).elevation, tail._basic_transform_params(t).elevation, frac)
-        return self._basic_transform_params(t).elevation
-
-    def prepare_elevation_transform(
-        self, camera: LayoutTransform, shared: ElevationProjectionPreparation, result: NoteElevationPreparation
-    ):
-        result.attached = self.is_attached
-        if self.is_attached:
-            head = self.attach_head_ref.get()
-            tail = self.attach_tail_ref.get()
-            head_params = head._basic_transform_params()
-            tail_params = tail._basic_transform_params()
-            result.head.prepare(camera, head_params, shared)
-            result.tail.prepare(camera, tail_params, shared)
-            result.time_parent = head.beat != tail.beat
-            result.frac = self.attach_eased_frac
-            result.head_elevation = head_params.elevation
-            result.tail_elevation = tail_params.elevation
-            elevation_frac = self.attach_eased_frac if result.time_parent else self.head_ease_frac
-            result.effective_elevation = lerp(head_params.elevation, tail_params.elevation, elevation_frac)
-        else:
-            params = self._basic_transform_params()
-            result.head.prepare(camera, params, shared)
-            result.effective_elevation = params.elevation
-
-    def stage_transform_at_elevation(self, elevation: float, t: float | None = None) -> StageTransform:
-        camera = current_layout_transform() if t is None else camera_layout_transform_at_time(t)
-        result = +StageTransform
-        if self.is_attached:
-            head = self.attach_head_ref.get()
-            tail = self.attach_tail_ref.get()
-            head_params = head._basic_transform_params(t)
-            tail_params = tail._basic_transform_params(t)
-            if head.beat == tail.beat:
-                result @= blend_stage_transform_at_elevation(
-                    camera, head_params, tail_params, self.attach_eased_frac, elevation
-                )
-            else:
-                # Preserve the parent height difference when moving the attachment.
-                delta = elevation - lerp(head_params.elevation, tail_params.elevation, self.attach_eased_frac)
-                result @= blend_stage_transform(
-                    compute_stage_transform_at_elevation(camera, head_params, head_params.elevation + delta),
-                    compute_stage_transform_at_elevation(camera, tail_params, tail_params.elevation + delta),
-                    self.attach_eased_frac,
-                )
-        else:
-            result @= compute_stage_transform_at_elevation(camera, self._basic_transform_params(t), elevation)
-        return result
-
-    def same_beat_attachment_transform(self, t: float | None = None) -> StageTransform:
+    def same_beat_attachment_transform(self) -> StageTransform:
         head = self.attach_head_ref.get()
         tail = self.attach_tail_ref.get()
         return blend_stage_transform_over_elevation(
-            current_layout_transform() if t is None else camera_layout_transform_at_time(t),
-            head._basic_transform_params(t),
-            tail._basic_transform_params(t),
+            current_layout_transform(),
+            head._basic_transform_params(),
+            tail._basic_transform_params(),
             self.attach_eased_frac,
             self.head_ease_frac,
         )
@@ -754,11 +635,7 @@ class WatchBaseNote(WatchArchetype):
         return result
 
     def aura_pool_limit(self, t: float | None = None) -> int:
-        if not self.is_attached and self.stage_ref.index <= 0:
-            return 12
-        sample_time = time() if t is None else t
-        bounds = self.input_geometry(InputGeometryContext.at(sample_time)).stage_bounds
-        return max(12, min(254, ceil(bounds.end - bounds.start)))
+        return note_aura_pool_limit(self, t)
 
     def stage_params(self, t: float | None = None) -> NoteStageParams:
         result = +NoteStageParams
@@ -786,49 +663,6 @@ class WatchBaseNote(WatchArchetype):
                 or self.attach_tail_ref.get()._basic_has_stage_transform()
             )
         return self._basic_has_stage_transform()
-
-    def _basic_stage_transform_at(self, t: float) -> StageTransform:
-        result = +StageTransform
-        if self.stage_ref.index > 0:
-            props = get_stage_props(self.stage_ref.get(), t)
-            result @= compute_stage_transform(
-                camera_layout_transform_at_time(t),
-                props.rotate,
-                props.x_lane_translate,
-                props.y_lane_translate,
-                props.lane,
-                props.center_weight,
-                props.elevation + self.elevation,
-                props.rotation_center.start,
-                props.rotation_center.end,
-                props.rotation_center.progress,
-                props.rotation_center_x_offset,
-                props.rotation_center_y_offset,
-            )
-        elif self.elevation != 0.0:
-            result @= compute_stage_transform(
-                camera_layout_transform_at_time(t), 0.0, 0.0, 0.0, 0.0, elevation=self.elevation
-            )
-        else:
-            result @= identity_stage_transform()
-        return result
-
-    def stage_transform_at(self, t: float) -> StageTransform:
-        result = +StageTransform
-        if self.is_attached:
-            head = self.attach_head_ref.get()
-            tail = self.attach_tail_ref.get()
-            if head.beat == tail.beat:
-                result @= self.same_beat_attachment_transform(t)
-            else:
-                result @= blend_stage_transform(
-                    head._basic_stage_transform_at(t),
-                    tail._basic_stage_transform_at(t),
-                    self.attach_eased_frac,
-                )
-        else:
-            result @= self._basic_stage_transform_at(t)
-        return result
 
     def _stage_lane_particles_at(self, t: float, right_limit: bool = False) -> bool:
         if self.stage_ref.index <= 0:
@@ -997,67 +831,7 @@ class WatchBaseNote(WatchArchetype):
 def compute_slide_input_bounds(
     ease_type: EaseType, head: WatchBaseNote, tail: WatchBaseNote, t: float, leniency: float
 ) -> Quad:
-    head_ease_frac = head.head_ease_frac
-    tail_ease_frac = tail.tail_ease_frac
-    if head.beat == tail.beat and (head.has_time_attachment or tail.has_time_attachment):
-        head_ease_frac = 0.0
-        tail_ease_frac = 1.0
-    input_frac, input_interp_frac = get_connector_fractions(
-        ease_type,
-        head.target_time,
-        head_ease_frac,
-        tail.target_time,
-        tail_ease_frac,
-        t,
-    )
-    context = InputGeometryContext.at(t)
-    head_geometry = head.input_geometry(context)
-    tail_geometry = tail.input_geometry(context)
-    input_lane = lerp(head_geometry.lane, tail_geometry.lane, input_interp_frac)
-    input_size = lerp(head.size, tail.size, input_interp_frac)
-    input_mask = interpolate_visual_masks(
-        head_geometry.mask,
-        tail_geometry.mask,
-        input_interp_frac,
-    )
-    input_lane, input_size = masked_note_extents_by_limits(
-        input_lane,
-        input_size,
-        input_mask.left,
-        input_mask.right,
-        input_mask.enabled,
-    )
-    input_y_offset = lerp(
-        head_geometry.y_offset,
-        tail_geometry.y_offset,
-        input_frac,
-    )
-    input_transform = +StageTransform
-    if head.beat == tail.beat:
-        elevation = lerp(head.effective_elevation(t), tail.effective_elevation(t), input_frac)
-        input_transform @= blend_stage_transform(
-            head.stage_transform_at_elevation(elevation, t),
-            tail.stage_transform_at_elevation(elevation, t),
-            input_interp_frac,
-        )
-    else:
-        input_transform @= blend_stage_transform(
-            head_geometry.transform,
-            tail_geometry.transform,
-            input_interp_frac,
-        )
-    return compute_hitbox(
-        context.layout,
-        input_lane,
-        input_size,
-        leniency,
-        input_y_offset,
-        stage_transform=input_transform.to_screen_transform(),
-        stage_bounds=Interval(
-            lerp(head_geometry.stage_bounds.start, tail_geometry.stage_bounds.start, input_interp_frac),
-            lerp(head_geometry.stage_bounds.end, tail_geometry.stage_bounds.end, input_interp_frac),
-        ),
-    ).bounds
+    return slide_input_bounds(ease_type, head, tail, InputGeometryContext.at(t), leniency)
 
 
 class WatchHitEffect(WatchArchetype):

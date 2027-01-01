@@ -55,6 +55,7 @@ from sekai.lib.layout import (
     approach,
     camera_layout_transform_at_time,
     compute_stage_transform,
+    compute_stage_transform_at_elevation,
     current_layout_transform,
     current_stage_tilt,
     hidden_amount,
@@ -422,6 +423,8 @@ class InputGeometry(Record):
     mask: VisualMask
     y_offset: float
     transform: StageTransform
+    # Retain the sampled stage parameters for notes with an elevation offset.
+    params: StageTransformParams
 
 
 class StageInputGeometry(Record):
@@ -466,8 +469,6 @@ class FrameStageInputGeometry(Record):
 class FrameInputCache:
     layout_valid: bool
     frame: int
-    requests: int
-    reuse: bool
     time: float
     layout: LayoutTransform
     stages: Array[FrameStageInputGeometry, Dim[8]]
@@ -479,18 +480,10 @@ class FrameInputGeometryContext(Record):
     layout: LayoutTransform
 
     @staticmethod
-    def should_reuse(frame: int) -> bool:
-        if FrameInputCache.frame != frame:
-            FrameInputCache.reuse = FrameInputCache.frame + 1 == frame and FrameInputCache.requests > 1
-            FrameInputCache.requests = 0
-            FrameInputCache.frame = frame
-            FrameInputCache.layout_valid = False
-        FrameInputCache.requests += 1
-        return FrameInputCache.reuse
-
-    @staticmethod
     def at(t: float, frame: int) -> FrameInputGeometryContext:
-        if not FrameInputCache.layout_valid or FrameInputCache.time != t:
+        # Touch callbacks can sample an earlier timestamp in the same frame.
+        if not FrameInputCache.layout_valid or FrameInputCache.frame != frame or FrameInputCache.time != t:
+            FrameInputCache.frame = frame
             FrameInputCache.layout @= camera_layout_transform_at_time(t)
             FrameInputCache.time = t
             FrameInputCache.layout_valid = True
@@ -518,20 +511,8 @@ def _sample_stage_input_geometry(
     result.mask.enabled = props.mask_notes
     result.mask.stage_index = stage.index if props.mask_notes else 0
     result.y_offset = props.y_offset
-    result.transform @= compute_stage_transform(
-        layout,
-        props.rotate,
-        props.x_lane_translate,
-        props.y_lane_translate,
-        props.lane,
-        props.center_weight,
-        props.elevation,
-        props.rotation_center.start,
-        props.rotation_center.end,
-        props.rotation_center.progress,
-        props.rotation_center_x_offset,
-        props.rotation_center_y_offset,
-    )
+    result.params @= props.transform_params()
+    result.transform @= compute_stage_transform_at_elevation(layout, result.params, result.params.elevation)
 
 
 def interpolate_visual_masks(head: VisualMask, tail: VisualMask, frac: float) -> VisualMask:
