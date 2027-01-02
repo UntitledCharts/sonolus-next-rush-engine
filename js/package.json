@@ -5,7 +5,8 @@
   "author": "Hyeon2",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/UntitledCharts/sonolus-next-rush-engine.git"
+    "url": "git+https://github.com/hyeon2006/sonolus-next-rush-engine.git",
+    "directory": "js"
   },
   "license": "MIT",
   "keywords": [
